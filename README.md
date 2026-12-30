@@ -76,19 +76,40 @@ cd frontend && npm run lint && npm run build
 
 ## Paraphrase options
 
-`/paraphrase` and `/paraphrase-paragraph` also accept `mode` (`standard`, `fluency`, `formal`, `simple`, `creative`, `expand`, `shorten`), `synonyms_level` (1–3) and `freeze_words` (up to 20 terms). Each sentence returns up to 3 `alternatives`.
+`/paraphrase` and `/paraphrase-paragraph` accept `mode` (`standard`, `fluency`, `formal`, `academic`, `simple`, `creative`, `expand`, `shorten`), `synonyms_level` (1–3), `freeze_words` (up to 20 terms), and optional `engine` (`auto`, `t5`, `ollama`, `openai_compat`). Each sentence returns up to 3 `alternatives`.
 
-Modes only tune sampling and candidate filtering of the single `paraphraser-v6` model; none is separately trained, so differences can be subtle, and `expand`/`shorten`/`formal` often keep the original or cannot guarantee the style. Freeze words work by rejecting rewrites that drop a term.
+## Pluggable Free Engines (Offline & Online)
+
+Choose your engine in the header dropdown or via `REWRITE_ENGINE` (see `backend/.env.example`):
+
+| Engine | Runs Where | Best For | Env Vars |
+|---|---|---|---|
+| **`t5`** | Local offline | Your custom fine-tuned `paraphraser-v6` + `vennify` grammar + MiniLM extractive summary | `PARAPHRASER_MODEL_PATH` |
+| **`ollama`** | Local offline (free) | True style-aware `Formal`, `Academic`, `Simple`, `Expand`, `Shorten` + abstractive summary | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` (e.g. `qwen2.5:3b`) |
+| **`openai_compat`** | Online free tier | Fast public hosting using Groq / Gemini / OpenRouter OpenAI-compatible API | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` |
+| **`auto`** *(default)* | Smart fallback | Prefers Cloud API (if key set) → Ollama (if running) → Local T5 | — |
+
+On `t5`, modes only tune sampling and candidate filtering of the single `paraphraser-v6` model, so differences can be subtle; on `ollama` or `openai_compat`, each mode uses a dedicated style instruction prompt. Freeze words protect exact terms across every engine (restoring original casing per occurrence).
+
+## Free Public Deployment
+
+- **Option A — All-in-one on Vercel + Free Groq/Gemini API (Fastest, `<1s` responses):**
+  1. Import `MY-QUILBOT` into **Vercel** (`vercel.json` builds `frontend/` → `frontend/dist` and routes `/api/*` → `api/index.py` using lightweight `requirements.txt` — no PyTorch!).
+  2. Add Environment Variable **`LLM_API_KEY`** (free key from Groq or Gemini OpenAI-compat; optional `LLM_BASE_URL` & `LLM_MODEL` — defaults to Groq `llama-3.1-8b-instant`).
+  3. Deploy! Frontend defaults to `/api` in production builds — zero CORS setup needed.
+- **Option B — Full PyTorch Stack on Hugging Face Spaces + Vercel:**
+  - Deploy `backend/Dockerfile` to **Hugging Face Spaces** (Docker SDK, free 16 GB RAM CPU tier, port `7860`). Set `CORS_ORIGINS` to your Vercel URL, and deploy `frontend/` to Vercel with `VITE_API_BASE_URL` pointing to your Space URL.
+- **Lite local backend (no PyTorch):** `pip install -r backend/requirements-lite.txt` (works with Ollama or Groq/Gemini).
 
 ## Other tools
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `POST /summarize` | `{text, length: short\|medium\|long, format: paragraph\|bullets}` (max 20000) | `{summary, original_words, summary_words}` |
-| `GET /capabilities` | | enabled features (also in `/health`) |
+| `POST /summarize` | `{text, length: short\|medium\|long, format: paragraph\|bullets, engine?}` (max 20000) | `{summary, original_words, summary_words, mode}` |
+| `GET /capabilities` | | enabled features & provider readiness (also in `/health`) |
 
 `/grammar` also returns `changes`, one `{original, corrected, changed, confident, line}` per sentence or long-sentence chunk.
 
-The summarizer is extractive: it picks 20%, 40% or 60% of your sentences and writes no new text. Readability & Stats runs in the browser; its syllable count is an English estimate. There is no AI detector.
+With `t5`, the summarizer is extractive (MiniLM centroid + MMR picks 20% / 40% / 60% of sentences); with `ollama` or `openai_compat`, it generates an abstractive summary. **Readability & Writing Coach** runs 100% client-side (Flesch score, long sentences `>25` words, passive voice hits, weak/filler words, repeated terms). There is no AI detector.
 
-The editor has a word diff (Compare / Clean), Undo/Redo, `.txt`/`.md` upload and export, freeze-word chips and per-sentence alternatives. History keeps the last 20 runs, including your text, in this browser’s `localStorage`; delete entries on shared computers. A restored run shows the result as first returned, without later edits.
+The editor has a word diff (Compare / Clean), Undo/Redo, `.txt`/`.md`/`.doc` export, `Print / PDF` stylesheet, `.txt`/`.md` upload, freeze-word chips, and per-sentence alternatives. History keeps the last 20 runs, including your text, in this browser’s `localStorage`; delete entries on shared computers. A restored run shows the result as first returned, without later edits.
