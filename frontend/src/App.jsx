@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import Stats from "./Stats.jsx";
+import Status from "./Status.jsx";
 
 const API = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const LIMIT = 5000;
@@ -54,6 +56,9 @@ export default function App() {
   const [level, setLevel] = useState(2);
   const [freeze, setFreeze] = useState("");
   const [busy, setBusy] = useState(null); // sentence being re-phrased
+  const [length, setLength] = useState(2);
+  const [format, setFormat] = useState("paragraph");
+  const limit = mode === "summarize" || mode === "stats" ? 20000 : LIMIT;
   const run = useRef(0); // ignores responses that arrive after the text or mode changed
   const lookup = useRef(0);
 
@@ -89,7 +94,21 @@ export default function App() {
 
   const frozen = freeze.split(",").map((w) => w.trim().slice(0, 64)).filter(Boolean).slice(0, 20);
   const options = { mode: style, synonyms_level: level, freeze_words: frozen };
-  const sentences = mode === "paraphrase" && result ? result.sentences ?? [result] : [];
+  const sentences = !result || mode === "summarize" ? []
+    : result.sentences ?? (mode === "grammar" ? result.changes.map((c) => ({ ...c, paraphrased: c.corrected })) : [result]);
+  const fixes = mode === "grammar" ? sentences.filter((c) => c.changed) : [];
+
+  function acceptAll() {
+    let text = "";
+    const next = sentences.map((c, i) => {
+      text += (i ? "\n".repeat(c.line - sentences[i - 1].line) || " " : "") + c.corrected;
+      return { ...c, paraphrased: c.corrected };
+    });
+    setOutput(text);
+    setResult({ ...result, sentences: next });
+    lookup.current++;
+    setPicker(null);
+  }
 
   function setSentence(i, sentence) {
     const [start, end] = spans(output, sentences)[i];
@@ -127,12 +146,14 @@ export default function App() {
     const id = run.current;
     setLoading(true);
     const single = text.length <= 1000 && !/\n|[.!?]\s+\S/.test(text);
-    const path = mode === "grammar" ? "/grammar" : single ? "/paraphrase" : "/paraphrase-paragraph";
+    const path = mode === "summarize" ? "/summarize" : mode === "grammar" ? "/grammar" : single ? "/paraphrase" : "/paraphrase-paragraph";
     try {
-      const data = await post(path, mode === "grammar" ? { text } : { text, ...options });
+      const extra = mode === "summarize" ? { length: ["short", "medium", "long"][length - 1], format }
+        : mode === "grammar" ? {} : options;
+      const data = await post(path, { text, ...extra });
       if (id !== run.current) return;
       setResult(data);
-      setOutput(data.corrected ?? data.paraphrased);
+      setOutput(data.summary ?? data.corrected ?? data.paraphrased);
     } catch (err) {
       if (id === run.current) setError(err.message);
     } finally {
@@ -192,7 +213,7 @@ export default function App() {
 
   async function paste() {
     try {
-      reset((await navigator.clipboard.readText()).slice(0, LIMIT));
+      reset((await navigator.clipboard.readText()).slice(0, limit));
     } catch {
       setToast("Clipboard blocked. Paste with your keyboard or long-press.");
     }
@@ -209,9 +230,12 @@ export default function App() {
 
   return (
     <main>
-      <h1>AI Writing Assistant</h1>
+      <header>
+        <h1>AI Writing Assistant</h1>
+        <Status api={API} />
+      </header>
       <nav role="tablist">
-        {[["paraphrase", "Paraphraser"], ["grammar", "Grammar Checker"]].map(([key, label]) => (
+        {[["paraphrase", "Paraphraser"], ["grammar", "Grammar Checker"], ["summarize", "Summarizer"], ["stats", "Readability & Stats"]].map(([key, label]) => (
           <button key={key} role="tab" aria-selected={mode === key} onClick={() => { setMode(key); reset(input); }}>
             {label}
           </button>
@@ -233,24 +257,40 @@ export default function App() {
         </div>
       )}
 
+      {mode === "summarize" && (
+        <div className="options">
+          <div className="actions">
+            {["paragraph", "bullets"].map((f) => (
+              <button key={f} className="pill" aria-pressed={format === f} onClick={() => setFormat(f)}>{f}</button>
+            ))}
+          </div>
+          <label>Length: {["Short", "Medium", "Long"][length - 1]}
+            <input type="range" min="1" max="3" value={length} onChange={(e) => setLength(Number(e.target.value))} />
+          </label>
+        </div>
+      )}
+
       {error && <p className="banner" role="alert">{error}</p>}
 
       <div className="panes">
         <section>
-          <textarea value={input} maxLength={LIMIT} aria-label="Input text"
-            placeholder="Type or paste your text…" onChange={(e) => reset(e.target.value)} />
-          <p className="count">{words(input)} words · {input.length}/{LIMIT} characters</p>
+          <textarea value={input} maxLength={limit} aria-label="Input text"
+            placeholder="Type or paste your text…" onChange={(e) => reset(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && mode !== "stats" && !loading && input.trim()) submit();
+            }} />
+          <p className="count">{words(input)} words · {input.length}/{limit} characters</p>
           <div className="actions">
             <button onClick={() => reset("")} disabled={!input}>Clear</button>
             <button onClick={paste}>Paste</button>
-            <button onClick={() => reset(SAMPLES[mode])}>Sample Text</button>
-            <button className="primary" onClick={submit} disabled={loading || !input.trim()}>
-              {loading ? "Working…" : mode === "grammar" ? "Check grammar" : "Paraphrase"}
-            </button>
+            <button onClick={() => reset(SAMPLES[mode] ?? SAMPLES.paraphrase)}>Sample Text</button>
+            {mode !== "stats" && <button className="primary" onClick={submit} disabled={loading || !input.trim()}>
+              {loading ? "Working…" : mode === "grammar" ? "Check grammar" : mode === "summarize" ? "Summarize" : "Paraphrase"}
+            </button>}
           </div>
         </section>
 
-        <section aria-live="polite">
+        {mode === "stats" ? <Stats text={input} /> : <section aria-live="polite">
           <div className="output">
             {loading ? (
               <div aria-label="Loading">{[90, 100, 70].map((w) => <div key={w} className="skeleton" style={{ width: `${w}%` }} />)}</div>
@@ -286,10 +326,33 @@ export default function App() {
                 : result.corrected === result.original ? "No changes suggested." : "Corrections applied."}
             </p>
           )}
-        </section>
+          {mode === "summarize" && result && (
+            <p className="muted">{result.original_words} words → {result.summary_words} words,{" "}
+              {Math.max(0, Math.round((1 - result.summary_words / result.original_words) * 100))}% shorter</p>
+          )}
+        </section>}
       </div>
 
-      {sentences.length > 0 && (
+      {mode === "grammar" && fixes.length > 0 && (
+        <section>
+          <h2>Fixes <span className="badge">{fixes.length}</span></h2>
+          <button className="primary" onClick={acceptAll}>Accept All</button>
+          <ol>
+            {sentences.map((c, i) => c.changed && (
+              <li key={i} className={c.confident ? "" : "kept"}>
+                <del>{c.original}</del>
+                <span>{c.corrected}</span>
+                <div className="actions">
+                  <button aria-pressed={c.paraphrased !== c.original} onClick={() => setSentence(i, { ...c, paraphrased: c.corrected })}>Accept</button>
+                  <button aria-pressed={c.paraphrased === c.original} onClick={() => setSentence(i, { ...c, paraphrased: c.original })}>Reject</button>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {mode === "paraphrase" && sentences.length > 0 && (
         <section>
           <h2>Sentence by sentence</h2>
           <ol>

@@ -37,3 +37,12 @@ del { color: var(--muted); }
 [aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 input[type="text"] { width: 100%; padding: 6px 12px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
 label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+button:not(.word) { min-height: 38px; }
+input[type="range"] { min-height: 38px; }
+.status { font-size: 0.85rem; }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 0; }
+dl div { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+dt { color: var(--muted); font-size: 0.85rem; }
+dd { margin: 0; font-weight: 600; }
+.badge { padding: 0 8px; border-radius: 99px; background: var(--accent); color: #fff; }
