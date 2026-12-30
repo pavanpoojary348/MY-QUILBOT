@@ -153,3 +153,22 @@ def test_three_distinct_alternatives(monkeypatch):
                     "One puppy dashed to the door.", "That pup bolted to the door.")
     result = main.paraphrase("The cat sat on the mat.")
     assert len(result) == 3 and len({t.lower().strip(".!") for t in result}) == 3
+
+
+@pytest.mark.parametrize("length,count", [("short", 2), ("medium", 4), ("long", 6)])
+def test_summarize_lengths(monkeypatch, length, count):
+    monkeypatch.setattr(main, "embed", lambda s: [[1.0, i / 10] for i in range(len(s))])
+    text = " ".join(f"Point number {i}." for i in range(10))
+    body = client.post("/summarize", json={"text": text, "length": length, "format": "bullets"}).json()
+    assert body["summary"].count("•") == count and body["summary_words"] < body["original_words"]
+
+
+def test_summarize_one_sentence():
+    body = client.post("/summarize", json={"text": "Only one."}).json()
+    assert body["summary"] == "Only one."
+
+
+def test_grammar_changes_and_capabilities():
+    changes = client.post("/grammar", json={"text": "One here.\n\nTwo here."}).json()["changes"]
+    assert [c["line"] for c in changes] == [0, 2] and not changes[0]["changed"]
+    assert client.get("/health").json()["capabilities"]["ai_detection"] is False

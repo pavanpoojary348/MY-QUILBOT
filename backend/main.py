@@ -287,7 +287,7 @@ def correct_grammar(text):
     truncated), preserving line breaks. Returns (corrected, confident).
     """
     if not text or not text.strip():
-        return "", False
+        return "", False, []
 
     lines = [grammar_chunks(line) for line in text.strip().split("\n")]
     chunks = [c for line in lines for c in line]
@@ -303,10 +303,13 @@ def correct_grammar(text):
             output_ids = model.generate(**inputs, max_length=512, num_beams=5)
         outputs += tokenizer.batch_decode(output_ids, skip_special_tokens=True)
 
-    confident = all(word_overlap(c, o) >= 0.5 for c, o in zip(chunks, outputs))
+    line_numbers = [n for n, line in enumerate(lines) for _ in line]
+    changes = [dict(original=c, corrected=o, changed=c != o, confident=word_overlap(c, o) >= 0.5, line=n)
+               for c, o, n in zip(chunks, outputs, line_numbers)]
+    confident = all(change["confident"] for change in changes)
     remaining = iter(outputs)
     corrected = "\n".join(" ".join(next(remaining) for _ in line) for line in lines)
-    return corrected, confident
+    return corrected, confident, changes
 
 
 # ============================================================
@@ -381,11 +384,18 @@ def root():
     return {"status": "AI Writing Assistant backend is running"}
 
 
+@app.get("/capabilities")
+def capabilities():
+    return {"paraphrase": MODEL_PATH.is_dir(), "grammar": True, "synonyms": True,
+            "summarize": True, "ai_detection": False}
+
+
 @app.get("/health")
 def health():
     """Reports load state without triggering any model load."""
     return {
         "status": "ok",
+        "capabilities": capabilities(),
         "paraphraser_weights_found": MODEL_PATH.is_dir(),
         "models": {n: {"loaded": n in _models, "error": _errors.get(n)} for n in LOADERS},
     }
@@ -491,17 +501,65 @@ class GrammarResponse(BaseModel):
     original: str
     corrected: str
     confident: bool
+    changes: list[dict] = []
 
 
 @app.post("/grammar", response_model=GrammarResponse)
 def grammar_endpoint(request: GrammarRequest):
 
-    corrected, confident = correct_grammar(
+    corrected, confident, changes = correct_grammar(
         request.text
     )
 
     return GrammarResponse(
         original=request.text,
         corrected=corrected,
+        changes=changes,
         confident=confident,
     )
+
+
+# ============================================================
+# EXTRACTIVE SUMMARIZER (reuses the MiniLM embedder)
+# ============================================================
+
+def embed(sentences):
+    with inference_mode():
+        return get_model("embedder").encode(sentences, convert_to_tensor=True).tolist()
+
+
+def cosine(a, b):
+    norm = (sum(x * x for x in a) * sum(x * x for x in b)) ** 0.5
+    return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
+
+
+def key_sentences(sentences, ratio):
+    """Centroid similarity plus small position/length bias, picked with MMR; original order."""
+    count = max(1, round(len(sentences) * ratio))
+    if count >= len(sentences):
+        return sentences
+    vectors = embed(sentences)
+    centroid = [sum(column) / len(vectors) for column in zip(*vectors)]
+    scores = [cosine(v, centroid) + 0.1 * (1 - i / len(sentences)) + 0.05 * min(len(t.split()) / 20, 1)
+              for i, (t, v) in enumerate(zip(sentences, vectors))]
+    chosen = []
+    while len(chosen) < count:
+        rest = [i for i in range(len(sentences)) if i not in chosen]
+        chosen.append(max(rest, key=lambda i: 0.7 * scores[i]
+                          - 0.3 * max((cosine(vectors[i], vectors[j]) for j in chosen), default=0)))
+    return [sentences[i] for i in sorted(chosen)]
+
+
+class SummarizeRequest(TextRequest):
+    text: str = Field(min_length=1, max_length=20000)
+    length: Literal["short", "medium", "long"] = "medium"
+    format: Literal["paragraph", "bullets"] = "paragraph"
+
+
+@app.post("/summarize")
+def summarize_endpoint(request: SummarizeRequest):
+    sentences = [s for line in request.text.split("\n") for s in split_sentences(line, require_capital=False)]
+    picked = key_sentences(sentences, {"short": 0.2, "medium": 0.4, "long": 0.6}[request.length])
+    summary = "\n".join(f"• {s}" for s in picked) if request.format == "bullets" else " ".join(picked)
+    return {"summary": summary, "original_words": len(request.text.split()),
+            "summary_words": sum(len(s.split()) for s in picked)}
