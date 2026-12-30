@@ -39,8 +39,10 @@ A React + Vite frontend (`frontend/`) calls a FastAPI backend (`backend/`). Mode
 cd backend
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python -m nltk.downloader wordnet
+pip install -r requirements.txt        # lite: Ollama or Groq/Gemini API (fast, no PyTorch)
+# Or for full local T5 + MiniLM + BERT stack:
+# pip install -r requirements-ml.txt
+# python -m nltk.downloader wordnet
 uvicorn main:app --reload      # add --env-file .env to use a .env file
 ```
 
@@ -93,9 +95,9 @@ On `t5`, modes only tune sampling and candidate filtering of the single `paraphr
 
 ## Free Public Deployment
 
-- **Option A — All-in-one on Vercel + Free Groq/Gemini API (Fastest, `<1s` responses):**
-  1. Import `MY-QUILBOT` into **Vercel** (`vercel.json` builds `frontend/` → `frontend/dist` and routes `/api/*` → `api/index.py` using lightweight `requirements.txt` — no PyTorch!).
-  2. Add Environment Variable **`LLM_API_KEY`** (free key from Groq or Gemini OpenAI-compat; optional `LLM_BASE_URL` & `LLM_MODEL` — defaults to Groq `llama-3.1-8b-instant`).
+- **Option A — All-in-one on Vercel Services (Beta) + Free Groq/Gemini API (Fastest, `<1s` responses):**
+  1. Import `MY-QUILBOT` into **Vercel** (`vercel.json` configures two services: `frontend` Vite + `backend` FastAPI using lightweight `backend/requirements.txt` — no PyTorch!).
+  2. Add Environment Variable **`LLM_API_KEY`** (free key from Groq or Gemini OpenAI-compat; optional `LLM_MODEL` e.g. `openai/gpt-oss-120b` for Groq, or `LLM_BASE_URL` + `LLM_MODEL` for Gemini).
   3. Deploy! Frontend defaults to `/api` in production builds — zero CORS setup needed.
 - **Option B — Full PyTorch Stack on Hugging Face Spaces + Vercel:**
   - Deploy `backend/Dockerfile` to **Hugging Face Spaces** (Docker SDK, free 16 GB RAM CPU tier, port `7860`). Set `CORS_ORIGINS` to your Vercel URL, and deploy `frontend/` to Vercel with `VITE_API_BASE_URL` pointing to your Space URL.
