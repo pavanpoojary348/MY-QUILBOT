@@ -149,7 +149,12 @@ def _http_json_post(url: str, payload: dict, headers: dict, timeout: float) -> d
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json", **headers},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "MY-QUILBOT/1.0 (https://my-quilbot.vercel.app)",
+            **headers,
+        },
         method="POST",
     )
     try:
