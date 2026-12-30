@@ -47,3 +47,17 @@ dt { color: var(--muted); font-size: 0.85rem; }
 dd { margin: 0; font-weight: 600; }
 .badge { padding: 0 8px; border-radius: 99px; background: var(--accent); color: #fff; }
 .word.added { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.upload { display: inline-flex; align-items: center; position: relative; min-height: 38px; padding: 6px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.upload input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.upload:focus-within { outline: 2px solid var(--accent); }
+.sentence { width: 100%; text-align: left; }
+.alternatives { width: 100%; }
+.alternatives button { text-align: left; }
+summary { min-height: 38px; cursor: pointer; }
+.history ul { padding: 0; }
+textarea, input { font-size: 16px; }
+nav { flex-wrap: nowrap; overflow-x: auto; }
+nav button { flex: none; white-space: nowrap; }
+button { min-width: 38px; }
+.word { min-width: 0; }
+@media (pointer: coarse) { .output { line-height: 2.5; } .word { padding: 7px 1px; } }
