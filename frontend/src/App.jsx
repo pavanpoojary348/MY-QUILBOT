@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Stats from "./Stats.jsx";
 import Status from "./Status.jsx";
+import { markChanges } from "./utils/diff.js";
 
 const API = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const LIMIT = 5000;
@@ -59,6 +60,7 @@ export default function App() {
   const [length, setLength] = useState(2);
   const [format, setFormat] = useState("paragraph");
   const limit = mode === "summarize" || mode === "stats" ? 20000 : LIMIT;
+  const [compare, setCompare] = useState(false);
   const run = useRef(0); // ignores responses that arrive after the text or mode changed
   const lookup = useRef(0);
 
@@ -162,6 +164,9 @@ export default function App() {
   }
 
   const tokens = output.split(/(\s+)/);
+
+  const marks = compare && result && (mode === "paraphrase" || mode === "grammar") ? markChanges(result.original, output) : null;
+  let wordIndex = 0;
 
   async function openSynonyms(index) {
     if (picker?.index === index) {
@@ -297,15 +302,30 @@ export default function App() {
             ) : !output ? (
               <span className="muted">Your result appears here.</span>
             ) : (
-              tokens.map((t, i) => (/^\s*$/.test(t) ? t : (
-                <button
-                  key={i}
-                  className={picker?.index === i ? "word is-selected" : "word"}
-                  onClick={() => openSynonyms(i)}
-                >{t}</button>
-              )))
+              <>
+                {tokens.map((t, i) => {
+                  if (/^\s*$/.test(t)) return t;
+                  const k = wordIndex++;
+                  return (
+                    <span key={i}>
+                      {marks?.removed[k] && <><del>{marks.removed[k]}</del> </>}
+                      <button
+                        className={`word${picker?.index === i ? " is-selected" : ""}${marks?.added.has(k) ? " added" : ""}`}
+                        onClick={() => openSynonyms(i)}
+                      >{t}</button>
+                    </span>
+                  );
+                })}
+                {marks?.removed[marks.total] && <> <del>{marks.removed[marks.total]}</del></>}
+              </>
             )}
           </div>
+          {result && (mode === "paraphrase" || mode === "grammar") && (
+            <div className="actions">
+              <button aria-pressed={compare} onClick={() => setCompare(true)}>Compare</button>
+              <button aria-pressed={!compare} onClick={() => setCompare(false)}>Clean</button>
+            </div>
+          )}
           <p className="count">{words(output)} words · {output.length} characters{output && " · tap a word for synonyms"}</p>
           {picker && (
             <div className="picker">

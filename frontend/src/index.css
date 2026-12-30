@@ -46,3 +46,4 @@ dl div { padding: 10px; background: var(--card); border: 1px solid var(--line); 
 dt { color: var(--muted); font-size: 0.85rem; }
 dd { margin: 0; font-weight: 600; }
 .badge { padding: 0 8px; border-radius: 99px; background: var(--accent); color: #fff; }
+.word.added { background: color-mix(in srgb, var(--accent) 30%, transparent); }
