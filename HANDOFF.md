@@ -11,12 +11,20 @@ Branch `feat/quillbot-v2`, from `feat/quillbot-polish` (c987bf0).
 - M3 (partial) summarizer, stats, grammar accept/reject, status pill, Ctrl/Cmd+Enter: 18fb230
 - M4 README: 8bf98ed
 
+## Completed (UI finish)
+- Word diff with Compare/Clean: 20deeab
+- Undo/redo and history: 993f249
+- Upload/export, freeze chips, sentence alternatives: e9f1fe1
+- 360px tabs and touch targets: 4b02728
+
+Verified: pytest (mocked), lint, build, and a one-off Chromium run at 360px with a stubbed API (not committed).
+Not verified: real models, iOS Safari, desktop layout.
+
 ## Next
-1. Run with real models; check modes, summarizer and grammar in a browser, including at 360px.
-2. Word-level diff with toggle (`frontend/src/utils/`).
-3. Undo/redo, history drawer, `.txt`/`.md` upload and export.
-4. Freeze-word chips, click-sentence alternatives, sidebar/scrollable tabs.
-5. Optional `/detect-ai` behind `AI_DETECTOR_MODEL` (not built).
+1. Run with real models and tune the mode settings.
+2. Check on a real iPhone and on desktop.
+3. Optional: `/detect-ai` behind `AI_DETECTOR_MODEL` (not built).
+4. Inline words in the output are under 38px wide when short.
 
 ## Run
 `cd backend && pip install -r requirements-dev.txt && pytest`; `cd frontend && npm ci && npm run lint && npm run build`

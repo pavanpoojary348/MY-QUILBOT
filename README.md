@@ -91,4 +91,4 @@ Modes only tune sampling and candidate filtering of the single `paraphraser-v6` 
 
 The summarizer is extractive: it picks 20%, 40% or 60% of your sentences and writes no new text. Readability & Stats runs in the browser; its syllable count is an English estimate. There is no AI detector.
 
-Not built yet: word-level diff, undo/redo, history, `.txt`/`.md` upload and export, freeze-word chips, and choosing alternatives by clicking a sentence.
+The editor has a word diff (Compare / Clean), Undo/Redo, `.txt`/`.md` upload and export, freeze-word chips and per-sentence alternatives. History keeps the last 20 runs, including your text, in this browser’s `localStorage`; delete entries on shared computers. A restored run shows the result as first returned, without later edits.
