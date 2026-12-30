@@ -9,7 +9,7 @@ Branch `feat/quillbot-v2`, from `feat/quillbot-polish` (c987bf0).
 - M1 paraphrase modes, level, freeze words, alternatives + basic UI controls: d6dbc69
 
 ## Next
-1. M2: `POST /summarize` (embedder, centroid + MMR, length/format); `changes[]` on `/grammar`; capabilities in `/health`; tests.
+1. (M2 done: 1ad9cd2)
 2. M3 grammar accept/reject, word diff (`frontend/src/utils/`), Summarizer, Readability & Stats.
 3. M3 health pill, freeze-word chips, click-sentence alternatives, undo/redo, Ctrl/Cmd+Enter, history, upload/export, 360px pass.
 4. M4 README and final verification.
