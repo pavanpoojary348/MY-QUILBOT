@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Stats from "./Stats.jsx";
+import History from "./History.jsx";
 import Status from "./Status.jsx";
 import { markChanges } from "./utils/diff.js";
 
@@ -44,6 +45,16 @@ const words = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
 // Splits a token into leading punctuation, the word, and trailing punctuation.
 const parts = (token) => token.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u).slice(1);
 
+const HISTORY_KEY = "quillbot-history";
+function loadHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HISTORY_KEY));
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [mode, setMode] = useState("paraphrase");
   const [input, setInput] = useState("");
@@ -61,6 +72,9 @@ export default function App() {
   const [format, setFormat] = useState("paragraph");
   const limit = mode === "summarize" || mode === "stats" ? 20000 : LIMIT;
   const [compare, setCompare] = useState(false);
+  const [history, setHistory] = useState(loadHistory);
+  const [stack, setStack] = useState({ past: [], future: [] });
+  const typedAt = useRef(0);
   const run = useRef(0); // ignores responses that arrive after the text or mode changed
   const lookup = useRef(0);
 
@@ -101,6 +115,7 @@ export default function App() {
   const fixes = mode === "grammar" ? sentences.filter((c) => c.changed) : [];
 
   function acceptAll() {
+    edit();
     let text = "";
     const next = sentences.map((c, i) => {
       text += (i ? "\n".repeat(c.line - sentences[i - 1].line) || " " : "") + c.corrected;
@@ -113,6 +128,7 @@ export default function App() {
   }
 
   function setSentence(i, sentence) {
+    edit();
     const [start, end] = spans(output, sentences)[i];
     setOutput(output.slice(0, start) + sentence.paraphrased + output.slice(end));
     setResult({ ...result, sentences: sentences.map((s, j) => (j === i ? sentence : s)) });
@@ -142,9 +158,58 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    } catch {
+      // Storage is full or blocked: history lasts for this visit only.
+    }
+  }, [history]);
+
+  const snapshot = () => ({ mode, input, result, output });
+  function remember() {
+    setStack((s) => ({ past: [...s.past, snapshot()].slice(-50), future: [] }));
+  }
+  function restore(state) {
+    reset(state.input);
+    setMode(state.mode);
+    setResult(state.result);
+    setOutput(state.output);
+  }
+  function change(nextInput) {
+    typedAt.current = 0;
+    remember();
+    reset(nextInput);
+  }
+  function type(nextInput) {
+    // One undo step per burst of typing.
+    if (Date.now() - typedAt.current > 1000) remember();
+    typedAt.current = Date.now();
+    reset(nextInput);
+  }
+  // Records an output edit and cancels any request made against the old output.
+  function edit() {
+    typedAt.current = 0;
+    remember();
+    run.current++;
+    setBusy(null);
+  }
+  function undo() {
+    const previous = stack.past.at(-1);
+    if (!previous) return;
+    setStack({ past: stack.past.slice(0, -1), future: [snapshot(), ...stack.future] });
+    restore(previous);
+  }
+  function redo() {
+    const [next, ...future] = stack.future;
+    if (!next) return;
+    setStack({ past: [...stack.past, snapshot()], future });
+    restore(next);
+  }
+
   async function submit() {
     const text = input.trim();
-    reset(input);
+    change(input);
     const id = run.current;
     setLoading(true);
     const single = text.length <= 1000 && !/\n|[.!?]\s+\S/.test(text);
@@ -154,8 +219,10 @@ export default function App() {
         : mode === "grammar" ? {} : options;
       const data = await post(path, { text, ...extra });
       if (id !== run.current) return;
+      const next = data.summary ?? data.corrected ?? data.paraphrased;
       setResult(data);
-      setOutput(data.summary ?? data.corrected ?? data.paraphrased);
+      setOutput(next);
+      setHistory((h) => [{ id: Date.now(), mode, input, result: data, output: next }, ...h].slice(0, 20));
     } catch (err) {
       if (id === run.current) setError(err.message);
     } finally {
@@ -205,6 +272,7 @@ export default function App() {
     const cased = word[0] === word[0].toUpperCase() ? synonym[0].toUpperCase() + synonym.slice(1) : synonym;
     const next = [...tokens];
     next[picker.index] = lead + cased + tail;
+    edit();
     const offset = tokens.slice(0, picker.index).join("").length;
     const i = spans(output, sentences).findIndex(([a, b]) => offset >= a && offset < b);
     if (i >= 0) {
@@ -218,7 +286,7 @@ export default function App() {
 
   async function paste() {
     try {
-      reset((await navigator.clipboard.readText()).slice(0, limit));
+      change((await navigator.clipboard.readText()).slice(0, limit));
     } catch {
       setToast("Clipboard blocked. Paste with your keyboard or long-press.");
     }
@@ -241,7 +309,7 @@ export default function App() {
       </header>
       <nav role="tablist">
         {[["paraphrase", "Paraphraser"], ["grammar", "Grammar Checker"], ["summarize", "Summarizer"], ["stats", "Readability & Stats"]].map(([key, label]) => (
-          <button key={key} role="tab" aria-selected={mode === key} onClick={() => { setMode(key); reset(input); }}>
+          <button key={key} role="tab" aria-selected={mode === key} onClick={() => { remember(); setMode(key); reset(input); }}>
             {label}
           </button>
         ))}
@@ -280,15 +348,17 @@ export default function App() {
       <div className="panes">
         <section>
           <textarea value={input} maxLength={limit} aria-label="Input text"
-            placeholder="Type or paste your text…" onChange={(e) => reset(e.target.value)}
+            placeholder="Type or paste your text…" onChange={(e) => type(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && mode !== "stats" && !loading && input.trim()) submit();
             }} />
           <p className="count">{words(input)} words · {input.length}/{limit} characters</p>
           <div className="actions">
-            <button onClick={() => reset("")} disabled={!input}>Clear</button>
+            <button onClick={() => change("")} disabled={!input}>Clear</button>
+            <button onClick={undo} disabled={!stack.past.length}>Undo</button>
+            <button onClick={redo} disabled={!stack.future.length}>Redo</button>
             <button onClick={paste}>Paste</button>
-            <button onClick={() => reset(SAMPLES[mode] ?? SAMPLES.paraphrase)}>Sample Text</button>
+            <button onClick={() => change(SAMPLES[mode] ?? SAMPLES.paraphrase)}>Sample Text</button>
             {mode !== "stats" && <button className="primary" onClick={submit} disabled={loading || !input.trim()}>
               {loading ? "Working…" : mode === "grammar" ? "Check grammar" : mode === "summarize" ? "Summarize" : "Paraphrase"}
             </button>}
@@ -394,6 +464,9 @@ export default function App() {
           </ol>
         </section>
       )}
+      <History items={history}
+        onRestore={(item) => { remember(); restore(item); }}
+        onDelete={(id) => setHistory((h) => h.filter((item) => item.id !== id))} />
       {toast && <div className="toast" role="status">{toast}</div>}
     </main>
   );
