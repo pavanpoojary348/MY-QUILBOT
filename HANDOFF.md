@@ -7,8 +7,8 @@ Branch `feat/quillbot-polish`. All four milestones are written.
 - Not pushed by the agent: it had no GitHub credentials.
 
 ## Completed
-- M1 backend fixes: 
-- M2 tests: 
+- M1 backend fixes: 0438bea
+- M2 tests: 55d8cc3
 - M3 React UI: b74863e
 - M4 README: 526790d
 
@@ -21,5 +21,4 @@ Branch `feat/quillbot-polish`. All four milestones are written.
 - Models load on first request, so the first call is slow.
 - A sentence over 128 tokens is kept as-is by the paraphraser.
 - Editing the output with synonyms does not update the sentence-by-sentence list.
-- `frontend/src/App.css` and `src/assets/` are unused leftovers.
 - Run and test commands are in README.md.

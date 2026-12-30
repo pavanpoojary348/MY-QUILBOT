@@ -48,6 +48,18 @@ export default function App() {
     return () => clearTimeout(id);
   }, [toast]);
 
+  useEffect(() => {
+    if (!picker) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        lookup.current++;
+        setPicker(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [picker]);
+
   function reset(nextInput) {
     run.current++;
     lookup.current++;
@@ -81,6 +93,11 @@ export default function App() {
   const tokens = output.split(/(\s+)/);
 
   async function openSynonyms(index) {
+    if (picker?.index === index) {
+      lookup.current++;
+      setPicker(null);
+      return;
+    }
     const word = parts(tokens[index])[1];
     if (!word) return;
     // Context starts after the previous sentence end or repeat of this word,
@@ -167,7 +184,11 @@ export default function App() {
               <span className="muted">Your result appears here.</span>
             ) : (
               tokens.map((t, i) => (/^\s*$/.test(t) ? t : (
-                <button key={i} className="word" onClick={() => openSynonyms(i)}>{t}</button>
+                <button
+                  key={i}
+                  className={picker?.index === i ? "word is-selected" : "word"}
+                  onClick={() => openSynonyms(i)}
+                >{t}</button>
               )))
             )}
           </div>
