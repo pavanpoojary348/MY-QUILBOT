@@ -1,0 +1,125 @@
+"""Fast tests: no torch, transformers, or model downloads."""
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+
+client = TestClient(main.app)
+
+
+class FakeTokenizer:
+    """Passes text straight through so the fake model can transform it."""
+    length = 10
+
+    def __call__(self, text, **kwargs):
+        class Batch(dict):
+            input_ids = SimpleNamespace(shape=(1, FakeTokenizer.length))
+        return Batch(input_ids=text)
+
+    def batch_decode(self, outputs, **kwargs):
+        return list(outputs)
+
+
+class FakeModel:
+    calls = 0
+
+    def generate(self, input_ids, num_return_sequences=None, **kwargs):
+        FakeModel.calls += 1
+        if num_return_sequences:  # paraphraser
+            return ["A feline rested on a rug."] * num_return_sequences
+        return [t.removeprefix("grammar: ") for t in input_ids]  # grammar echo
+
+
+@pytest.fixture(autouse=True)
+def fakes(monkeypatch):
+    models = {
+        "paraphraser": (FakeTokenizer(), FakeModel()),
+        "grammar": (FakeTokenizer(), FakeModel()),
+        "fill_mask": lambda s, top_k: [{"token_str": "glad", "score": 0.9}],
+    }
+    FakeModel.calls = 0
+    FakeTokenizer.length = 10
+    monkeypatch.setattr(main, "get_model", models.__getitem__)
+    monkeypatch.setattr(main, "inference_mode", nullcontext)
+    monkeypatch.setattr(main, "semantic_similarities", lambda o, c: [0.95] * len(c))
+    monkeypatch.setattr(main, "get_wordnet_candidates", lambda w: {"glad", "felicitous"})
+
+
+def test_split_sentences():
+    assert main.split_sentences("Dr. Rao came. He left!") == ["Dr. Rao came.", "He left!"]
+    assert main.split_sentences("one. two.", require_capital=False) == ["one.", "two."]
+    assert main.split_sentences("   ") == []
+
+
+def test_word_overlap():
+    assert main.word_overlap("a b", "A B") == 1.0
+    assert main.word_overlap("a b", "b c") == pytest.approx(1 / 3)
+    assert main.word_overlap("", "a") == 0.0
+
+
+def test_introduces_new_entities():
+    assert main.introduces_new_entities("we met", "we met Ravi")
+    assert main.introduces_new_entities("we met", "we met 2 times")
+    assert not main.introduces_new_entities("we met Ravi", "Ravi and we met Ravi")
+
+
+def test_pick_best():
+    picked = main.pick_best([("x", 0.5, 0.9), ("y", 0.2, 0.9), ("z", 0.2, 0.5)], "o")
+    assert picked[0] == "y"
+    assert main.pick_best([("same", 1.0, 1.0)], "same") is None
+
+
+def test_root_and_health():
+    assert client.get("/").status_code == 200
+    body = client.get("/health").json()
+    assert body["status"] == "ok" and set(body["models"]) == set(main.LOADERS)
+
+
+def test_paraphrase_is_batched():
+    body = client.post("/paraphrase", json={"text": "The cat sat on the mat."}).json()
+    assert body["confident"] and body["paraphrased"] == "A feline rested on a rug."
+    assert FakeModel.calls == 1
+
+
+def test_too_long_sentence_is_kept():
+    FakeTokenizer.length = 500
+    body = client.post("/paraphrase", json={"text": "long one"}).json()
+    assert body == {"original": "long one", "paraphrased": "long one", "confident": False}
+
+
+def test_paragraph_keeps_line_breaks():
+    body = client.post("/paraphrase-paragraph", json={"text": "The cat sat.\n\nThe dog ran."}).json()
+    assert body["paraphrased"].count("\n") == 2 and len(body["sentences"]) == 2
+
+
+def test_grammar_handles_long_text():
+    text = " ".join(f"This is sentence {i}." for i in range(200))
+    body = client.post("/grammar", json={"text": text}).json()
+    assert body["corrected"] == text and body["confident"]
+    assert FakeModel.calls == 25
+
+
+def test_synonyms_and_missing_word():
+    ok = client.post("/synonyms", json={"text": "I am happy.", "word": "happy"}).json()
+    assert ok["synonyms"] == ["glad"]
+    missing = client.post("/synonyms", json={"text": "I am sad.", "word": "happy"})
+    assert missing.status_code == 200 and missing.json()["synonyms"] == []
+
+
+@pytest.mark.parametrize("path,text", [
+    ("/grammar", ""), ("/grammar", "   "), ("/paraphrase", "a" * 1001),
+    ("/paraphrase-paragraph", "a" * 5001),
+])
+def test_validation(path, text):
+    assert client.post(path, json={"text": text}).status_code == 422
+
+
+def test_missing_weights_returns_503(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    monkeypatch.setattr(main, "MODEL_PATH", tmp_path / "nope")
+    monkeypatch.setattr(main, "_models", {})
+    response = client.post("/paraphrase", json={"text": "Hello there."})
+    assert response.status_code == 503 and "PARAPHRASER_MODEL_PATH" in response.json()["detail"]
