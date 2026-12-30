@@ -31,3 +31,9 @@ del { color: var(--muted); }
 .skeleton { height: 14px; margin: 10px 0; border-radius: 6px; background: var(--line); animation: pulse 1s infinite alternate; }
 @keyframes pulse { to { opacity: 0.4; } }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90vw; padding: 8px 16px; border-radius: 8px; background: var(--text); color: var(--bg); }
+.options { display: grid; gap: 8px; margin-bottom: 16px; }
+.options button, .options input, li button { min-height: 38px; }
+.pill { text-transform: capitalize; }
+[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+input[type="text"] { width: 100%; padding: 6px 12px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

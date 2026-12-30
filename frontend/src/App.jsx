@@ -26,6 +26,17 @@ async function post(path, body) {
   return data;
 }
 
+const MODES = ["standard", "fluency", "formal", "simple", "creative", "expand", "shorten"];
+// Character ranges of each sentence within the output, in order.
+function spans(text, list) {
+  let from = 0;
+  return list.map((s) => {
+    const start = text.indexOf(s.paraphrased, from);
+    from = start + s.paraphrased.length;
+    return [start, from];
+  });
+}
+
 const words = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
 // Splits a token into leading punctuation, the word, and trailing punctuation.
 const parts = (token) => token.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u).slice(1);
@@ -39,6 +50,10 @@ export default function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [picker, setPicker] = useState(null);
+  const [style, setStyle] = useState("standard");
+  const [level, setLevel] = useState(2);
+  const [freeze, setFreeze] = useState("");
+  const [busy, setBusy] = useState(null); // sentence being re-phrased
   const run = useRef(0); // ignores responses that arrive after the text or mode changed
   const lookup = useRef(0);
 
@@ -69,6 +84,41 @@ export default function App() {
     setError("");
     setPicker(null);
     setLoading(false);
+    setBusy(null);
+  }
+
+  const frozen = freeze.split(",").map((w) => w.trim().slice(0, 64)).filter(Boolean).slice(0, 20);
+  const options = { mode: style, synonyms_level: level, freeze_words: frozen };
+  const sentences = mode === "paraphrase" && result ? result.sentences ?? [result] : [];
+
+  function setSentence(i, sentence) {
+    const [start, end] = spans(output, sentences)[i];
+    setOutput(output.slice(0, start) + sentence.paraphrased + output.slice(end));
+    setResult({ ...result, sentences: sentences.map((s, j) => (j === i ? sentence : s)) });
+    lookup.current++;
+    setPicker(null);
+  }
+
+  function cycle(i) {
+    const s = sentences[i];
+    const next = s.alternatives[(s.alternatives.indexOf(s.paraphrased) + 1) % s.alternatives.length];
+    setSentence(i, { ...s, paraphrased: next });
+  }
+
+  async function rephrase(i) {
+    const id = run.current;
+    setBusy(i);
+    setError("");
+    try {
+      const data = await post("/paraphrase", { text: sentences[i].original, ...options });
+      if (id !== run.current) return;
+      if (data.confident) setSentence(i, data);
+      else setToast("No new rewrite passed the checks.");
+    } catch (err) {
+      if (id === run.current) setError(err.message);
+    } finally {
+      if (id === run.current) setBusy(null);
+    }
   }
 
   async function submit() {
@@ -79,7 +129,7 @@ export default function App() {
     const single = text.length <= 1000 && !/\n|[.!?]\s+\S/.test(text);
     const path = mode === "grammar" ? "/grammar" : single ? "/paraphrase" : "/paraphrase-paragraph";
     try {
-      const data = await post(path, { text });
+      const data = await post(path, mode === "grammar" ? { text } : { text, ...options });
       if (id !== run.current) return;
       setResult(data);
       setOutput(data.corrected ?? data.paraphrased);
@@ -100,6 +150,10 @@ export default function App() {
     }
     const word = parts(tokens[index])[1];
     if (!word) return;
+    if (mode === "paraphrase" && frozen.some((f) => f.toLowerCase().split(/\s+/).includes(word.toLowerCase()))) {
+      setToast("That word is frozen.");
+      return;
+    }
     // Context starts after the previous sentence end or repeat of this word,
     // because the backend masks the first match.
     let start = index;
@@ -125,6 +179,13 @@ export default function App() {
     const cased = word[0] === word[0].toUpperCase() ? synonym[0].toUpperCase() + synonym.slice(1) : synonym;
     const next = [...tokens];
     next[picker.index] = lead + cased + tail;
+    const offset = tokens.slice(0, picker.index).join("").length;
+    const i = spans(output, sentences).findIndex(([a, b]) => offset >= a && offset < b);
+    if (i >= 0) {
+      const [a, b] = spans(output, sentences)[i];
+      const updated = next.join("").slice(a, b + next[picker.index].length - tokens[picker.index].length);
+      setResult({ ...result, sentences: sentences.map((s, j) => (j === i ? { ...s, paraphrased: updated } : s)) });
+    }
     setOutput(next.join(""));
     setPicker(null);
   }
@@ -146,8 +207,6 @@ export default function App() {
     }
   }
 
-  const sentences = result?.sentences ?? (result && mode === "paraphrase" ? [result] : []);
-
   return (
     <main>
       <h1>AI Writing Assistant</h1>
@@ -158,6 +217,21 @@ export default function App() {
           </button>
         ))}
       </nav>
+
+      {mode === "paraphrase" && (
+        <div className="options">
+          <div className="actions" role="group" aria-label="Paraphrase mode">
+            {MODES.map((m) => (
+              <button key={m} className="pill" aria-pressed={style === m} onClick={() => setStyle(m)}>{m}</button>
+            ))}
+          </div>
+          <label>Synonyms: {["Low", "Medium", "High"][level - 1]}
+            <input type="range" min="1" max="3" value={level} onChange={(e) => setLevel(Number(e.target.value))} />
+          </label>
+          <input type="text" value={freeze} onChange={(e) => setFreeze(e.target.value)}
+            aria-label="Freeze words" placeholder="Freeze words, separated by commas" />
+        </div>
+      )}
 
       {error && <p className="banner" role="alert">{error}</p>}
 
@@ -226,6 +300,10 @@ export default function App() {
                   <small>{changed ? "Changed" : "Kept original"}</small>
                   {changed && <del>{s.original}</del>}
                   <span>{s.paraphrased}</span>
+                  <div className="actions">
+                    {s.alternatives?.length > 1 && <button onClick={() => cycle(i)}>Next alternative</button>}
+                    <button onClick={() => rephrase(i)} disabled={busy !== null}>{busy === i ? "Working…" : "Re-phrase sentence"}</button>
+                  </div>
                   {!s.confident && <small>No rewrite passed the meaning and wording checks.</small>}
                 </li>
               );

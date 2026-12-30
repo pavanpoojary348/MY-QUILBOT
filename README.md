@@ -73,3 +73,9 @@ Blank or oversized input returns 422; an unavailable model returns 503.
 cd backend && pip install -r requirements-dev.txt && pytest
 cd frontend && npm run lint && npm run build
 ```
+
+## Paraphrase options
+
+`/paraphrase` and `/paraphrase-paragraph` also accept `mode` (`standard`, `fluency`, `formal`, `simple`, `creative`, `expand`, `shorten`), `synonyms_level` (1–3) and `freeze_words` (up to 20 terms). Each sentence returns up to 3 `alternatives`.
+
+Modes only tune sampling and candidate filtering of the single `paraphraser-v6` model; none is separately trained, so differences can be subtle, and `expand`/`shorten`/`formal` often keep the original or cannot guarantee the style. Freeze words work by rejecting rewrites that drop a term.

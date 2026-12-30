@@ -7,7 +7,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 # Heavy libraries (torch, transformers, sentence-transformers, nltk) are imported
 # lazily so the server can start, and tests can run, without them.
@@ -165,7 +166,7 @@ def semantic_similarities(original, candidates):
 MAX_PARAPHRASE_TOKENS = 128
 
 
-def generate_candidates(sentence, num_candidates=8):
+def generate_candidates(sentence, num_candidates=8, temperature=1.2, top_p=0.9):
     tokenizer, model = get_model("paraphraser")
     inputs = tokenizer("paraphrase: " + sentence, return_tensors="pt")
     # Too long for the model: keep the original instead of silently cutting it.
@@ -175,7 +176,7 @@ def generate_candidates(sentence, num_candidates=8):
     with inference_mode():
         output_ids = model.generate(
             **inputs, max_length=MAX_PARAPHRASE_TOKENS,
-            do_sample=True, top_p=0.9, temperature=1.2,
+            do_sample=True, top_p=top_p, temperature=temperature,
             num_return_sequences=num_candidates,
         )
     texts = tokenizer.batch_decode(output_ids, skip_special_tokens=True)
@@ -195,17 +196,73 @@ def pick_best(candidates, original, similarity_min=0.85, overlap_min=0.10, overl
     return None
 
 
-def paraphrase(sentence, num_candidates=8):
-    """
-    Returns (paraphrased_text, confident: bool).
-    If confident is False, paraphrased_text is the original sentence —
-    we do not return a risky/unverified rewording.
-    """
-    candidates = generate_candidates(sentence, num_candidates)
-    result = pick_best(candidates, sentence)
-    if result:
-        return result[0], True
-    return sentence, False
+# Modes only tune sampling and filtering of the one paraphraser model; none is
+# separately fine-tuned. "ratio" bounds candidate/original word count.
+BASE_SETTINGS = dict(temperature=1.2, top_p=0.9, num_candidates=8, similarity_min=0.85,
+                     overlap_min=0.10, overlap_max=0.55, ratio=(0.0, 99.0))
+MODES = {
+    "standard": {},
+    "fluency": dict(temperature=0.9, similarity_min=0.88, overlap_max=0.70),
+    "formal": dict(temperature=1.0, top_p=0.85, similarity_min=0.87),
+    "simple": dict(temperature=1.0, top_p=0.8, ratio=(0.0, 1.1)),
+    "creative": dict(temperature=1.5, top_p=0.95, num_candidates=12, similarity_min=0.80),
+    "expand": dict(num_candidates=12, ratio=(1.1, 2.0)),
+    "shorten": dict(num_candidates=12, overlap_max=0.75, ratio=(0.0, 0.9)),
+}
+Mode = Literal["standard", "fluency", "formal", "simple", "creative", "expand", "shorten"]
+
+
+def mode_settings(mode="standard", level=2):
+    """Level 1 changes fewer words, level 3 more."""
+    settings = {**BASE_SETTINGS, **MODES[mode]}
+    if level == 1:
+        settings["similarity_min"] += 0.04
+        settings["overlap_max"] += 0.15
+    elif level == 3:
+        settings["temperature"] += 0.2
+        settings["overlap_max"] -= 0.10
+    return settings
+
+
+def term_pattern(term):
+    return re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+
+
+def keep_frozen(original, candidate, terms):
+    """Returns the candidate with original casing restored, or None if a term was lost."""
+    for term in terms:
+        pattern = term_pattern(term)
+        found = pattern.findall(original)
+        if len(pattern.findall(candidate)) < len(found):
+            return None
+        if found:
+            candidate = pattern.sub(lambda m: found[0], candidate)
+    return candidate
+
+
+def paraphrase(sentence, mode="standard", level=2, freeze_words=()):
+    """Up to three distinct rewrites that pass every safety gate, best first."""
+    settings = mode_settings(mode, level)
+    candidates = generate_candidates(
+        sentence, settings["num_candidates"], settings["temperature"], settings["top_p"])
+    normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
+    seen, alternatives = {normalize(sentence)}, []
+    low, high = settings["ratio"]
+    for text, overlap, similarity in sorted(candidates, key=lambda c: c[1]):
+        text = keep_frozen(sentence, text, freeze_words)
+        if text is None or normalize(text) in seen:
+            continue
+        if not low <= len(text.split()) / max(len(sentence.split()), 1) <= high:
+            continue
+        if pick_best([(text, overlap, similarity)], sentence, settings["similarity_min"],
+                     settings["overlap_min"], settings["overlap_max"]):
+            seen.add(normalize(text))
+            alternatives.append(text)
+            if len(alternatives) == 3:
+                break
+    return alternatives
+
+
 # ============================================================
 # GRAMMAR CORRECTION
 # ============================================================
@@ -347,36 +404,39 @@ class TextRequest(BaseModel):
 
 # --- Single sentence ---
 
-class ParaphraseRequest(TextRequest):
-    text: str = Field(min_length=1, max_length=1000)
-
-
-class ParaphraseResponse(BaseModel):
-    original: str
-    paraphrased: str
-    confident: bool
-
-
-@app.post("/paraphrase", response_model=ParaphraseResponse)
-def paraphrase_endpoint(request: ParaphraseRequest):
-    result, confident = paraphrase(request.text)
-    return ParaphraseResponse(
-        original=request.text,
-        paraphrased=result,
-        confident=confident,
-    )
-
-
-# --- Full paragraph ---
-
-class ParagraphRequest(TextRequest):
-    pass
+class ParaphraseOptions(TextRequest):
+    mode: Mode = "standard"
+    synonyms_level: int = Field(2, ge=1, le=3)
+    freeze_words: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=20)
 
 
 class SentenceResult(BaseModel):
     original: str
     paraphrased: str
     confident: bool
+    alternatives: list[str] = []
+
+
+def rewrite(sentence, request):
+    alternatives = paraphrase(sentence, request.mode, request.synonyms_level, request.freeze_words)
+    return SentenceResult(original=sentence, paraphrased=alternatives[0] if alternatives else sentence,
+                          confident=bool(alternatives), alternatives=alternatives)
+
+
+class ParaphraseRequest(ParaphraseOptions):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+@app.post("/paraphrase", response_model=SentenceResult)
+def paraphrase_endpoint(request: ParaphraseRequest):
+    return rewrite(request.text, request)
+
+
+# --- Full paragraph ---
+
+class ParagraphRequest(ParaphraseOptions):
+    pass
 
 
 class ParagraphResponse(BaseModel):
@@ -391,9 +451,8 @@ def paraphrase_paragraph_endpoint(request: ParagraphRequest):
     for line in request.text.strip().split("\n"):
         outputs = []
         for sentence in split_sentences(line):
-            paraphrased, confident = paraphrase(sentence)
-            results.append(SentenceResult(original=sentence, paraphrased=paraphrased, confident=confident))
-            outputs.append(paraphrased)
+            results.append(rewrite(sentence, request))
+            outputs.append(results[-1].paraphrased)
         output_lines.append(" ".join(outputs))
     full_output = "\n".join(output_lines)
     return ParagraphResponse(

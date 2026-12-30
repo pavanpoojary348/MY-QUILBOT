@@ -87,7 +87,7 @@ def test_paraphrase_is_batched():
 def test_too_long_sentence_is_kept():
     FakeTokenizer.length = 500
     body = client.post("/paraphrase", json={"text": "long one"}).json()
-    assert body == {"original": "long one", "paraphrased": "long one", "confident": False}
+    assert body == {"original": "long one", "paraphrased": "long one", "confident": False, "alternatives": []}
 
 
 def test_paragraph_keeps_line_breaks():
@@ -123,3 +123,33 @@ def test_missing_weights_returns_503(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "_models", {})
     response = client.post("/paraphrase", json={"text": "Hello there."})
     assert response.status_code == 503 and "PARAPHRASER_MODEL_PATH" in response.json()["detail"]
+
+
+def fake_candidates(monkeypatch, *texts):
+    monkeypatch.setattr(main, "generate_candidates",
+                        lambda s, *a: [(t, main.word_overlap(s, t), 0.95) for t in texts])
+
+
+def test_modes_and_levels():
+    assert main.mode_settings("creative")["temperature"] > main.mode_settings("fluency")["temperature"]
+    low, high = main.mode_settings(level=1), main.mode_settings(level=3)
+    assert low["similarity_min"] > high["similarity_min"] and low["overlap_max"] > high["overlap_max"]
+    assert client.post("/paraphrase", json={"text": "Hi.", "mode": "pirate"}).status_code == 422
+
+
+def test_shorten_rejects_longer_text(monkeypatch):
+    fake_candidates(monkeypatch, "A small cat was resting upon one very old rug today.", "A cat rested.")
+    assert main.paraphrase("The cat sat on the mat.", "shorten") == ["A cat rested."]
+
+
+def test_freeze_words(monkeypatch):
+    fake_candidates(monkeypatch, "Our staff adore acme cloud.", "Our staff adore the service.")
+    body = client.post("/paraphrase", json={"text": "We love Acme Cloud.", "freeze_words": ["ACME CLOUD"]}).json()
+    assert body["alternatives"] == ["Our staff adore Acme Cloud."]
+
+
+def test_three_distinct_alternatives(monkeypatch):
+    fake_candidates(monkeypatch, "A dog ran to the door.", "a dog ran to the door!", "Some hound sprinted to the door.",
+                    "One puppy dashed to the door.", "That pup bolted to the door.")
+    result = main.paraphrase("The cat sat on the mat.")
+    assert len(result) == 3 and len({t.lower().strip(".!") for t in result}) == 3
