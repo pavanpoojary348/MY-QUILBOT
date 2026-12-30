@@ -79,3 +79,16 @@ cd frontend && npm run lint && npm run build
 `/paraphrase` and `/paraphrase-paragraph` also accept `mode` (`standard`, `fluency`, `formal`, `simple`, `creative`, `expand`, `shorten`), `synonyms_level` (1–3) and `freeze_words` (up to 20 terms). Each sentence returns up to 3 `alternatives`.
 
 Modes only tune sampling and candidate filtering of the single `paraphraser-v6` model; none is separately trained, so differences can be subtle, and `expand`/`shorten`/`formal` often keep the original or cannot guarantee the style. Freeze words work by rejecting rewrites that drop a term.
+
+## Other tools
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `POST /summarize` | `{text, length: short\|medium\|long, format: paragraph\|bullets}` (max 20000) | `{summary, original_words, summary_words}` |
+| `GET /capabilities` | | enabled features (also in `/health`) |
+
+`/grammar` also returns `changes`, one `{original, corrected, changed, confident, line}` per sentence or long-sentence chunk.
+
+The summarizer is extractive: it picks 20%, 40% or 60% of your sentences and writes no new text. Readability & Stats runs in the browser; its syllable count is an English estimate. There is no AI detector.
+
+Not built yet: word-level diff, undo/redo, history, `.txt`/`.md` upload and export, freeze-word chips, and choosing alternatives by clicking a sentence.
