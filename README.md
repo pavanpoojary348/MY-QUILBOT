@@ -14,7 +14,7 @@ The system is being developed using machine learning and NLP techniques, with cu
 
 - Generate meaningful paraphrases while preserving the original meaning
 - Improve sentence fluency and readability
-- Detect AI-generated text
+- Detect AI-generated text (planned, not built)
 - Detect and correct grammar errors
 - Build independent NLP models for different writing-assistance tasks
 - Provide a backend API for integrating the models into an application
@@ -22,21 +22,54 @@ The system is being developed using machine learning and NLP techniques, with cu
 
 ## 🧠 Current Architecture
 
-The project is being developed as a modular AI writing system.
+A React + Vite frontend (`frontend/`) calls a FastAPI backend (`backend/`). Models load on first use:
 
-```text
-User Input
-    │
-    ▼
-Writing Assistant Backend
-    │
-    ├── Paraphrasing Model
-    │
-    ├── Grammar Checking Model
-    │
-    ├── AI Text Detection Model
-    │
-    └── Future Writing Tools
-    │
-    ▼
-Processed Output
+| Feature | Model |
+|---|---|
+| Paraphrasing | local fine-tuned T5, `paraphraser-v6` |
+| Meaning check | `all-MiniLM-L6-v2` |
+| Grammar | `vennify/t5-base-grammar-correction` |
+| Synonyms | WordNet candidates ranked by `bert-base-uncased` |
+
+**The paraphraser weights are not in git.** Put them in `models/paraphraser-v6/` or set `PARAPHRASER_MODEL_PATH`. Without them, paraphrasing returns 503 and the other features still work. The other models download on first use.
+
+## Run the backend
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m nltk.downloader wordnet
+uvicorn main:app --reload      # add --env-file .env to use a .env file
+```
+
+## Run the frontend
+
+```bash
+cd frontend
+npm ci
+npm run dev                    # http://localhost:5173
+```
+
+Set `VITE_API_BASE_URL` in `frontend/.env` if the backend is not at `http://127.0.0.1:8000`. Set `CORS_ORIGINS` for the backend if the frontend runs on another origin.
+
+## API
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `GET /` | | status message |
+| `GET /health` | | which models are loaded, load errors, weights found |
+| `POST /paraphrase` | `{text}` (max 1000) | `{original, paraphrased, confident}` |
+| `POST /paraphrase-paragraph` | `{text}` (max 5000) | `{original, paraphrased, sentences}` |
+| `POST /grammar` | `{text}` (max 5000) | `{original, corrected, confident}` |
+| `POST /synonyms` | `{text, word}` | `{word, synonyms}` |
+
+Blank or oversized input returns 422; an unavailable model returns 503.
+
+## Checks
+
+```bash
+cd backend && pip install -r requirements-dev.txt && pytest
+cd frontend && npm run lint && npm run build
+```
