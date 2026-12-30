@@ -66,7 +66,8 @@ export default function App() {
   const [picker, setPicker] = useState(null);
   const [style, setStyle] = useState("standard");
   const [level, setLevel] = useState(2);
-  const [freeze, setFreeze] = useState("");
+  const [freeze, setFreeze] = useState([]);
+  const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(null); // sentence being re-phrased
   const [length, setLength] = useState(2);
   const [format, setFormat] = useState("paragraph");
@@ -108,7 +109,7 @@ export default function App() {
     setBusy(null);
   }
 
-  const frozen = freeze.split(",").map((w) => w.trim().slice(0, 64)).filter(Boolean).slice(0, 20);
+  const frozen = freeze;
   const options = { mode: style, synonyms_level: level, freeze_words: frozen };
   const sentences = !result || mode === "summarize" ? []
     : result.sentences ?? (mode === "grammar" ? result.changes.map((c) => ({ ...c, paraphrased: c.corrected })) : [result]);
@@ -181,10 +182,10 @@ export default function App() {
     remember();
     reset(nextInput);
   }
-  function type(nextInput) {
+  function type(nextInput, at) {
     // One undo step per burst of typing.
-    if (Date.now() - typedAt.current > 1000) remember();
-    typedAt.current = Date.now();
+    if (at - typedAt.current > 1000) remember();
+    typedAt.current = at;
     reset(nextInput);
   }
   // Records an output edit and cancels any request made against the old output.
@@ -284,6 +285,42 @@ export default function App() {
     setPicker(null);
   }
 
+  function addFrozen(e) {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    const term = draft.trim().slice(0, 64);
+    if (!term || freeze.length >= 20) return;
+    if (!freeze.some((f) => f.toLowerCase() === term.toLowerCase())) setFreeze([...freeze, term]);
+    setDraft("");
+  }
+
+  async function upload(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/\.(txt|md)$/i.test(file.name)) return setToast("Only .txt and .md files are supported.");
+    try {
+      const text = await file.text();
+      change(text.slice(0, limit));
+      if (text.length > limit) setToast(`File cut to ${limit} characters.`);
+    } catch {
+      setToast("Couldn’t read that file.");
+    }
+  }
+
+  function download(extension) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([output], { type: "text/plain;charset=utf-8" }));
+    link.download = `writing-assistant.${extension}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  // The sentence holding the word whose synonyms are open.
+  const active = picker && mode === "paraphrase"
+    ? spans(output, sentences).findIndex(([, end]) => tokens.slice(0, picker.index).join("").length < end)
+    : -1;
+
   async function paste() {
     try {
       change((await navigator.clipboard.readText()).slice(0, limit));
@@ -325,8 +362,13 @@ export default function App() {
           <label>Synonyms: {["Low", "Medium", "High"][level - 1]}
             <input type="range" min="1" max="3" value={level} onChange={(e) => setLevel(Number(e.target.value))} />
           </label>
-          <input type="text" value={freeze} onChange={(e) => setFreeze(e.target.value)}
-            aria-label="Freeze words" placeholder="Freeze words, separated by commas" />
+          <div className="actions">
+            {freeze.map((term) => (
+              <button key={term} aria-label={`Unfreeze ${term}`} onClick={() => setFreeze(freeze.filter((f) => f !== term))}>{term} ×</button>
+            ))}
+          </div>
+          <input type="text" value={draft} maxLength={64} onChange={(e) => setDraft(e.target.value)} onKeyDown={addFrozen}
+            aria-label="Freeze words" placeholder="Freeze a word or phrase, then press Enter" />
         </div>
       )}
 
@@ -348,7 +390,7 @@ export default function App() {
       <div className="panes">
         <section>
           <textarea value={input} maxLength={limit} aria-label="Input text"
-            placeholder="Type or paste your text…" onChange={(e) => type(e.target.value)}
+            placeholder="Type or paste your text…" onChange={(e) => type(e.target.value, e.timeStamp)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && mode !== "stats" && !loading && input.trim()) submit();
             }} />
@@ -358,6 +400,9 @@ export default function App() {
             <button onClick={undo} disabled={!stack.past.length}>Undo</button>
             <button onClick={redo} disabled={!stack.future.length}>Redo</button>
             <button onClick={paste}>Paste</button>
+            <label className="upload">Upload .txt / .md
+              <input type="file" accept=".txt,.md" onChange={upload} />
+            </label>
             <button onClick={() => change(SAMPLES[mode] ?? SAMPLES.paraphrase)}>Sample Text</button>
             {mode !== "stats" && <button className="primary" onClick={submit} disabled={loading || !input.trim()}>
               {loading ? "Working…" : mode === "grammar" ? "Check grammar" : mode === "summarize" ? "Summarize" : "Paraphrase"}
@@ -405,10 +450,22 @@ export default function App() {
                 : picker.options.length === 0 ? <span>No synonyms found.</span>
                 : picker.options.map((s) => <button key={s} onClick={() => replace(s)}>{s}</button>)}
               <button onClick={() => { lookup.current++; setPicker(null); }} aria-label="Close">✕</button>
+              {active >= 0 && (
+                <div className="actions alternatives">
+                  <small>This sentence:</small>
+                  {sentences[active].alternatives?.map((alt) => (
+                    <button key={alt} aria-pressed={alt === sentences[active].paraphrased}
+                      onClick={() => setSentence(active, { ...sentences[active], paraphrased: alt })}>{alt}</button>
+                  ))}
+                  <button onClick={() => rephrase(active)} disabled={busy !== null}>Re-phrase sentence</button>
+                </div>
+              )}
             </div>
           )}
           <div className="actions">
             <button className="primary" onClick={copy} disabled={!output}>{toast === "Copied!" ? "Copied!" : "Copy Output"}</button>
+            <button onClick={() => download("txt")} disabled={!output}>Export .txt</button>
+            <button onClick={() => download("md")} disabled={!output}>Export .md</button>
           </div>
           {mode === "grammar" && result && (
             <p className={result.confident ? "muted" : "kept note"}>
@@ -452,7 +509,9 @@ export default function App() {
                 <li key={i} className={s.confident ? "" : "kept"}>
                   <small>{changed ? "Changed" : "Kept original"}</small>
                   {changed && <del>{s.original}</del>}
-                  <span>{s.paraphrased}</span>
+                  {s.alternatives?.length > 1
+                    ? <button className="sentence" title="Show the next alternative" onClick={() => cycle(i)}>{s.paraphrased}</button>
+                    : <span>{s.paraphrased}</span>}
                   <div className="actions">
                     {s.alternatives?.length > 1 && <button onClick={() => cycle(i)}>Next alternative</button>}
                     <button onClick={() => rephrase(i)} disabled={busy !== null}>{busy === i ? "Working…" : "Re-phrase sentence"}</button>
