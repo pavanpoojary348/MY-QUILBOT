@@ -522,6 +522,7 @@ def paraphrase_paragraph_endpoint(request: ParagraphRequest):
 
 class SynonymRequest(TextRequest):
     word: str = Field(min_length=1, max_length=64)
+    engine: Optional[Engine] = None
 
 
 class SynonymResponse(BaseModel):
@@ -531,10 +532,12 @@ class SynonymResponse(BaseModel):
 
 @app.post("/synonyms", response_model=SynonymResponse)
 def synonyms_endpoint(request: SynonymRequest):
-    return SynonymResponse(
-        word=request.word,
-        synonyms=get_contextual_synonyms(request.text, request.word),
-    )
+    chosen = providers.resolve_engine(request.engine, MODEL_PATH.is_dir())
+    if chosen in ("ollama", "openai_compat"):
+        syns = providers.llm_synonyms(chosen, request.text, request.word)
+    else:
+        syns = get_contextual_synonyms(request.text, request.word)
+    return SynonymResponse(word=request.word, synonyms=syns)
 # ============================================================
 # GRAMMAR CORRECTION ENDPOINT
 # ============================================================

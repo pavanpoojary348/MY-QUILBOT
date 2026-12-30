@@ -67,6 +67,12 @@ class TestProviders(unittest.TestCase):
         with mock.patch.object(providers, "_chat_completion", return_value='{"summary": "• Point one\\n• Point two"}'):
             self.assertIn("Point one", providers.llm_summarize("openai_compat", "Long text.", "short", "bullets"))
 
+    def test_llm_synonyms_filters_target_and_multiword(self):
+        fake = '{"synonyms": ["Happy", "cheerful", "in high spirits", "glad", "cheerful", "joyful"]}'
+        with mock.patch.object(providers, "_chat_completion", return_value=fake):
+            out = providers.llm_synonyms("openai_compat", "I am very happy today.", "happy", max_results=5)
+        self.assertEqual(out, ["cheerful", "glad", "joyful"])
+
     def test_openai_compat_requires_api_key(self):
         with mock.patch.dict(os.environ, {"LLM_API_KEY": ""}, clear=False):
             with self.assertRaises(providers.ProviderError):

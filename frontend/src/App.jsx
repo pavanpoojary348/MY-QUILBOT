@@ -4,7 +4,10 @@ import History from "./History.jsx";
 import Status from "./Status.jsx";
 import { markChanges } from "./utils/diff.js";
 
-const API = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? "/api" : "http://127.0.0.1:8000")
+).replace(/\/$/, "");
 const LIMIT = 5000;
 const SAMPLES = {
   paraphrase: "The team finished the project ahead of schedule. Everyone was happy with the final results.",
@@ -269,7 +272,7 @@ export default function App() {
     const id = ++lookup.current;
     setPicker({ index, word, options: null });
     try {
-      const data = await post("/synonyms", { text: tokens.slice(start, end + 1).join(""), word });
+      const data = await post("/synonyms", { text: tokens.slice(start, end + 1).join(""), word, engine });
       if (id === lookup.current) setPicker({ index, word, options: data.synonyms });
     } catch (err) {
       if (id === lookup.current) setPicker({ index, word, options: [], error: err.message });

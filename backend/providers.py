@@ -310,3 +310,34 @@ def llm_summarize(engine: str, text: str, length: str = "medium", fmt: str = "pa
         return summary.strip()
     except Exception as exc:
         raise ProviderError(f"Provider returned invalid JSON: {exc}") from exc
+
+
+def llm_synonyms(engine: str, sentence: str, target_word: str, max_results: int = 5) -> list[str]:
+    target = (target_word or "").strip()
+    if not target:
+        return []
+    system = (
+        "You are a context-aware thesaurus. Suggest single-word synonyms that fit the exact "
+        "grammar and meaning of the target word inside the given sentence. "
+        'Respond ONLY with valid JSON: {"synonyms": ["word1", "word2", ...]}.'
+    )
+    user = f"Sentence: {sentence[:1000]}\nTarget word: {target}\nReturn up to {max_results} lowercase single-word synonyms."
+    raw = _chat_completion(engine, system, user, temperature=0.3)
+    try:
+        parsed = _extract_json_object(raw)
+        items = parsed.get("synonyms") or []
+    except Exception as exc:
+        raise ProviderError(f"Provider returned invalid JSON: {exc}") from exc
+
+    cleaned = []
+    seen = {target.lower()}
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        w = item.strip().lower()
+        if w and " " not in w and w not in seen:
+            seen.add(w)
+            cleaned.append(w)
+        if len(cleaned) == max_results:
+            break
+    return cleaned

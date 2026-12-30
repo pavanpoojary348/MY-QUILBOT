@@ -93,8 +93,13 @@ On `t5`, modes only tune sampling and candidate filtering of the single `paraphr
 
 ## Free Public Deployment
 
-- **Frontend (`frontend/`):** Deploy to **Vercel** (set `VITE_API_BASE_URL` to your backend URL).
-- **Backend (`backend/Dockerfile`):** Deploy to **Hugging Face Spaces** (Docker SDK, free 16 GB RAM CPU tier, listens on port `7860`). Set `CORS_ORIGINS` to your Vercel URL and optionally add `LLM_API_KEY` as a Space secret for fast free-tier API rewrites.
+- **Option A — All-in-one on Vercel + Free Groq/Gemini API (Fastest, `<1s` responses):**
+  1. Import `MY-QUILBOT` into **Vercel** (`vercel.json` builds `frontend/` → `frontend/dist` and routes `/api/*` → `api/index.py` using lightweight `requirements.txt` — no PyTorch!).
+  2. Add Environment Variable **`LLM_API_KEY`** (free key from Groq or Gemini OpenAI-compat; optional `LLM_BASE_URL` & `LLM_MODEL` — defaults to Groq `llama-3.1-8b-instant`).
+  3. Deploy! Frontend defaults to `/api` in production builds — zero CORS setup needed.
+- **Option B — Full PyTorch Stack on Hugging Face Spaces + Vercel:**
+  - Deploy `backend/Dockerfile` to **Hugging Face Spaces** (Docker SDK, free 16 GB RAM CPU tier, port `7860`). Set `CORS_ORIGINS` to your Vercel URL, and deploy `frontend/` to Vercel with `VITE_API_BASE_URL` pointing to your Space URL.
+- **Lite local backend (no PyTorch):** `pip install -r backend/requirements-lite.txt` (works with Ollama or Groq/Gemini).
 
 ## Other tools
 
