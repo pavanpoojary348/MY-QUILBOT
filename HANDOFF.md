@@ -3,7 +3,7 @@
 ## Status
 Branch `feat/quillbot-v2`, from `feat/quillbot-polish` (c987bf0).
 - Verified: 24 pytest tests (models mocked), `npm run lint`, `npm run build`.
-- Not verified: real model output per mode/level (settings are untuned guesses), UI in a browser, 360px layout.
+- Not verified: real model output per mode/level (settings are untuned guesses).
 
 ## Completed
 - M1 paraphrase modes, level, freeze words, alternatives + basic UI controls: d6dbc69
