@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+torch>=2.2
+transformers>=4.40,<5
+sentence-transformers>=3.0
+sentencepiece>=0.2
+nltk>=3.8

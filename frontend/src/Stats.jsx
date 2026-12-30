@@ -1,0 +1,60 @@
+const STOP = new Set("a an and are as at be but by for from had has have he her his i if in is it its my not of on or our she so that the their them there they this to was we were will with you your".split(" "));
+const LABELS = [[90, "Very Easy"], [80, "Easy"], [70, "Fairly Easy"], [60, "Standard"], [50, "Fairly Difficult"], [30, "Difficult"], [-Infinity, "Very Difficult"]];
+const FILLERS = new Set(["very", "really", "just", "actually", "basically", "literally", "extremely", "quite", "rather", "somewhat", "simply", "clearly"]);
+const PASSIVE_RE = /\b(?:am|is|are|was|were|be|been|being)\s+(?:[a-z]+ed|built|made|done|seen|given|taken|written|found|shown|kept|held|sent|said|told|known|paid)\b/gi;
+
+// English syllable estimate from vowel groups.
+const syllables = (w) => Math.max(1, (w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").match(/[aeiouy]{1,2}/g) || []).length);
+const minutes = (n, wpm) => `${Math.floor(n / wpm)}m ${Math.round(((n % wpm) / wpm) * 60)}s`;
+
+export default function Stats({ text }) {
+  const list = text.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) ?? [];
+  const n = list.length;
+  const rawSentences = text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const sentences = rawSentences.length;
+  const score = n ? Math.round(206.835 - 1.015 * (n / sentences) - 84.6 * (list.reduce((sum, w) => sum + syllables(w), 0) / n)) : null;
+
+  const counts = {};
+  const fillerCounts = {};
+  list.forEach((w) => {
+    if (FILLERS.has(w)) fillerCounts[w] = (fillerCounts[w] || 0) + 1;
+    if (w.length > 1 && !STOP.has(w)) counts[w] = (counts[w] || 0) + 1;
+  });
+  const top = Object.entries(counts).filter(([, c]) => c > 1).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const fillerHits = Object.entries(fillerCounts).sort((a, b) => b[1] - a[1]);
+  const longSentences = rawSentences.filter((s) => s.split(/\s+/).length > 25);
+  const passiveMatches = text.match(PASSIVE_RE) ?? [];
+
+  const rows = [
+    ["Words", n], ["Characters", text.length], ["Sentences", sentences],
+    ["Paragraphs", text.split(/\n\s*\n/).filter((p) => p.trim()).length],
+    ["Words per sentence", sentences ? (n / sentences).toFixed(1) : 0],
+    ["Reading time", minutes(n, 238)], ["Speaking time", minutes(n, 150)],
+    ["Flesch Reading Ease", score === null ? "–" : `${score} · ${LABELS.find(([min]) => score >= min)[1]}`],
+  ];
+
+  return (
+    <section>
+      <dl>{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+
+      <h2>Writing Coach</h2>
+      <div className="coach-grid">
+        <div className={`coach-card${longSentences.length ? " warn" : ""}`}>
+          <strong>Long sentences (&gt;25 words): {longSentences.length}</strong>
+          <small>{longSentences.length ? "Try splitting long clauses for easier reading." : "Great sentence pacing."}</small>
+        </div>
+        <div className={`coach-card${passiveMatches.length ? " warn" : ""}`}>
+          <strong>Passive voice hits: {passiveMatches.length}</strong>
+          <small>{passiveMatches.length ? passiveMatches.slice(0, 4).join(" · ") : "Active, direct voice."}</small>
+        </div>
+        <div className={`coach-card${fillerHits.length ? " warn" : ""}`}>
+          <strong>Weak / filler words: {fillerHits.reduce((s, [, c]) => s + c, 0)}</strong>
+          <small>{fillerHits.length ? fillerHits.map(([w, c]) => `${w} (${c})`).join(", ") : "Crisp, filler-free phrasing."}</small>
+        </div>
+      </div>
+
+      <h2>Repeated words</h2>
+      <p>{top.length ? top.map(([w, c]) => `${w} (${c})`).join(", ") : "None yet."}</p>
+    </section>
+  );
+}

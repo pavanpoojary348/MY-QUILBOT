@@ -1,10 +1,35 @@
+import logging
+import os
+import re
+import threading
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from transformers import T5Tokenizer, T5ForConditionalGeneration, pipeline
-from sentence_transformers import SentenceTransformer, util
-from nltk.corpus import wordnet
-import re
+from fastapi.responses import JSONResponse
+from typing import Annotated, Literal, Optional
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+try:
+    import providers
+except ImportError:
+    from . import providers
+
+# Heavy libraries (torch, transformers, sentence-transformers, nltk) are imported
+# lazily so the server can start, and tests can run, without them.
+
+logger = logging.getLogger("writing-assistant")
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def resolve_model_path():
+    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/) or the default."""
+    path = Path(os.getenv("PARAPHRASER_MODEL_PATH") or "../models/paraphraser-v6").expanduser()
+    return (path if path.is_absolute() else BASE_DIR / path).resolve()
+
+
+MODEL_PATH = resolve_model_path()
+GRAMMAR_MODEL_PATH = "vennify/t5-base-grammar-correction"
 
 
 # ============================================================
@@ -13,43 +38,83 @@ import re
 
 app = FastAPI(title="AI Writing Assistant")
 
+DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[o.strip().rstrip("/") for o in (os.getenv("CORS_ORIGINS") or DEFAULT_ORIGINS).split(",") if o.strip()],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Rewrite-Engine"],
 )
 
 
 # ============================================================
-# LOAD MODELS (once, at server startup — not per request)
+# LAZY MODEL LOADING (each model loads on first use, then is cached)
 # ============================================================
 
-MODEL_PATH = "../models/paraphraser-v6"
+class ModelUnavailable(Exception):
+    pass
 
-print("Loading paraphrasing model...")
-tokenizer = T5Tokenizer.from_pretrained(MODEL_PATH)
-model = T5ForConditionalGeneration.from_pretrained(MODEL_PATH)
-# ============================================================
-# LOAD GRAMMAR CORRECTION MODEL
-# ============================================================
 
-GRAMMAR_MODEL_PATH = "vennify/t5-base-grammar-correction"
+@app.exception_handler(ModelUnavailable)
+def model_unavailable_handler(request, exc):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
-print("Loading grammar correction model...")
-grammar_tokenizer = T5Tokenizer.from_pretrained(GRAMMAR_MODEL_PATH)
-grammar_model = T5ForConditionalGeneration.from_pretrained(
-    GRAMMAR_MODEL_PATH
-)
 
-print("Grammar model loaded successfully.")
-print("Loading semantic similarity model...")
-embedder = SentenceTransformer("all-MiniLM-L6-v2")
+@app.exception_handler(providers.ProviderError)
+def provider_error_handler(request, exc):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
-print("Loading contextual synonym model...")
-fill_mask = pipeline("fill-mask", model="bert-base-uncased")
 
-print("Models loaded successfully.")
+def _load_t5(path):
+    from transformers import T5ForConditionalGeneration, T5Tokenizer
+    return T5Tokenizer.from_pretrained(path), T5ForConditionalGeneration.from_pretrained(path).eval()
+
+
+def _load_paraphraser():
+    if not MODEL_PATH.is_dir():
+        raise FileNotFoundError(
+            f"weights not found at {MODEL_PATH}. Place paraphraser-v6 there or set PARAPHRASER_MODEL_PATH."
+        )
+    return _load_t5(str(MODEL_PATH))
+
+
+def _load_embedder():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer("all-MiniLM-L6-v2")
+
+
+def _load_fill_mask():
+    from transformers import pipeline
+    return pipeline("fill-mask", model="bert-base-uncased")
+
+
+LOADERS = {
+    "paraphraser": _load_paraphraser,
+    "grammar": lambda: _load_t5(GRAMMAR_MODEL_PATH),
+    "embedder": _load_embedder,
+    "fill_mask": _load_fill_mask,
+}
+_models, _errors = {}, {}
+_lock = threading.Lock()
+
+
+def get_model(name):
+    with _lock:
+        if name not in _models:
+            try:
+                _models[name] = LOADERS[name]()
+                _errors.pop(name, None)
+            except Exception as exc:
+                logger.exception("Could not load %s", name)
+                _errors[name] = f"{type(exc).__name__}: {exc}"
+                raise ModelUnavailable(f"The {name} model is unavailable: {exc}") from exc
+        return _models[name]
+
+
+def inference_mode():
+    import torch
+    return torch.inference_mode()
 
 
 # ============================================================
@@ -62,11 +127,12 @@ ABBREVIATIONS = [
     "Inc", "Ltd", "Co", "St",
 ]
 
-def split_sentences(text):
+def split_sentences(text, require_capital=True):
     protected = text
     for abbr in ABBREVIATIONS:
         protected = re.sub(rf'\b{re.escape(abbr)}\.', f'{abbr}<PERIOD>', protected)
-    sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])', protected.strip())
+    boundary = r'(?<=[.!?])\s+(?=[A-Z])' if require_capital else r'(?<=[.!?])\s+'
+    sentences = re.split(boundary, protected.strip())
     sentences = [s.replace('<PERIOD>', '.').strip() for s in sentences]
     return [s for s in sentences if s]
 
@@ -81,11 +147,6 @@ def word_overlap(a, b):
     if not w1 or not w2:
         return 0.0
     return len(w1 & w2) / len(w1 | w2)
-
-
-def semantic_similarity(a, b):
-    emb = embedder.encode([a, b], convert_to_tensor=True)
-    return util.cos_sim(emb[0], emb[1]).item()
 
 
 def introduces_new_entities(original, candidate):
@@ -106,21 +167,32 @@ def introduces_new_entities(original, candidate):
     return len(new_nouns) > 0 or len(new_nums) > 0
 
 
-def generate_candidates(sentence, num_candidates=8):
-    input_text = "paraphrase: " + sentence
-    input_ids = tokenizer(input_text, return_tensors="pt").input_ids
+def semantic_similarities(original, candidates):
+    """Cosine similarity of every candidate to the original, from one batched encode."""
+    from sentence_transformers import util
+    emb = get_model("embedder").encode([original, *candidates], convert_to_tensor=True)
+    return util.cos_sim(emb[0], emb[1:])[0].tolist()
 
-    candidates = []
-    for _ in range(num_candidates):
+
+MAX_PARAPHRASE_TOKENS = 128
+
+
+def generate_candidates(sentence, num_candidates=8, temperature=1.2, top_p=0.9):
+    tokenizer, model = get_model("paraphraser")
+    inputs = tokenizer("paraphrase: " + sentence, return_tensors="pt")
+    # Too long for the model: keep the original instead of silently cutting it.
+    if inputs.input_ids.shape[-1] > MAX_PARAPHRASE_TOKENS:
+        return []
+
+    with inference_mode():
         output_ids = model.generate(
-            input_ids, max_length=128,
-            do_sample=True, top_p=0.9, temperature=1.2,
+            **inputs, max_length=MAX_PARAPHRASE_TOKENS,
+            do_sample=True, top_p=top_p, temperature=temperature,
+            num_return_sequences=num_candidates,
         )
-        text = tokenizer.decode(output_ids[0], skip_special_tokens=True)
-        overlap = word_overlap(sentence, text)
-        similarity = semantic_similarity(sentence, text)
-        candidates.append((text, overlap, similarity))
-    return candidates
+    texts = tokenizer.batch_decode(output_ids, skip_special_tokens=True)
+    similarities = semantic_similarities(sentence, texts)
+    return [(t, word_overlap(sentence, t), sim) for t, sim in zip(texts, similarities)]
 
 
 def pick_best(candidates, original, similarity_min=0.85, overlap_min=0.10, overlap_max=0.55):
@@ -135,61 +207,168 @@ def pick_best(candidates, original, similarity_min=0.85, overlap_min=0.10, overl
     return None
 
 
-def paraphrase(sentence, num_candidates=8):
-    """
-    Returns (paraphrased_text, confident: bool).
-    If confident is False, paraphrased_text is the original sentence —
-    we do not return a risky/unverified rewording.
-    """
-    candidates = generate_candidates(sentence, num_candidates)
-    result = pick_best(candidates, sentence)
-    if result:
-        return result[0], True
-    return sentence, False
+# Modes only tune sampling and filtering of the one paraphraser model; none is
+# separately fine-tuned. "ratio" bounds candidate/original word count.
+BASE_SETTINGS = dict(temperature=1.2, top_p=0.9, num_candidates=8, similarity_min=0.85,
+                     overlap_min=0.10, overlap_max=0.55, ratio=(0.0, 99.0))
+MODES = {
+    "standard": {},
+    "fluency": dict(temperature=0.9, similarity_min=0.88, overlap_max=0.70),
+    "formal": dict(temperature=1.0, top_p=0.85, similarity_min=0.87),
+    "academic": dict(temperature=0.95, top_p=0.85, similarity_min=0.87),
+    "simple": dict(temperature=1.0, top_p=0.8, ratio=(0.0, 1.1)),
+    "creative": dict(temperature=1.5, top_p=0.95, num_candidates=12, similarity_min=0.80),
+    "expand": dict(num_candidates=12, ratio=(1.1, 2.0)),
+    "shorten": dict(num_candidates=12, overlap_max=0.75, ratio=(0.0, 0.9)),
+}
+Mode = Literal["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"]
+Engine = Literal["auto", "t5", "ollama", "openai_compat"]
+
+
+def mode_settings(mode="standard", level=2):
+    """Level 1 changes fewer words, level 3 more."""
+    settings = {**BASE_SETTINGS, **MODES[mode]}
+    if level == 1:
+        settings["similarity_min"] += 0.04
+        settings["overlap_max"] += 0.15
+    elif level == 3:
+        settings["temperature"] += 0.2
+        settings["overlap_max"] -= 0.10
+    return settings
+
+
+def term_pattern(term):
+    return re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+
+
+def keep_frozen(original, candidate, terms):
+    """Returns the candidate with original casing restored per occurrence, or None if a term was lost."""
+    for term in terms:
+        pattern = term_pattern(term)
+        found = pattern.findall(original)
+        if len(pattern.findall(candidate)) < len(found):
+            return None
+        if found:
+            originals = iter(found)
+            candidate = pattern.sub(lambda m, it=originals, fallback=found[0]: next(it, fallback), candidate)
+    return candidate
+
+
+def paraphrase(sentence, mode="standard", level=2, freeze_words=(), engine=None):
+    """Up to three distinct rewrites that pass every safety gate, best first."""
+    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
+    if chosen in ("ollama", "openai_compat"):
+        raw_alts = providers.llm_paraphrase(chosen, sentence, mode, level, freeze_words)
+        normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
+        seen, alternatives = {normalize(sentence)}, []
+        for text in raw_alts:
+            checked = keep_frozen(sentence, text, freeze_words)
+            if checked is None or normalize(checked) in seen:
+                continue
+            if introduces_new_entities(sentence, checked):
+                continue
+            seen.add(normalize(checked))
+            alternatives.append(checked)
+            if len(alternatives) == 3:
+                break
+        return alternatives
+
+    settings = mode_settings(mode, level)
+    candidates = generate_candidates(
+        sentence, settings["num_candidates"], settings["temperature"], settings["top_p"])
+    normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
+    seen, alternatives = {normalize(sentence)}, []
+    low, high = settings["ratio"]
+    for text, overlap, similarity in sorted(candidates, key=lambda c: c[1]):
+        text = keep_frozen(sentence, text, freeze_words)
+        if text is None or normalize(text) in seen:
+            continue
+        if not low <= len(text.split()) / max(len(sentence.split()), 1) <= high:
+            continue
+        if pick_best([(text, overlap, similarity)], sentence, settings["similarity_min"],
+                     settings["overlap_min"], settings["overlap_max"]):
+            seen.add(normalize(text))
+            alternatives.append(text)
+            if len(alternatives) == 3:
+                break
+    return alternatives
+
+
 # ============================================================
 # GRAMMAR CORRECTION
 # ============================================================
 
-def correct_grammar(text):
-    """
-    Corrects grammatical errors while trying to preserve
-    the original meaning and wording.
-    """
+GRAMMAR_CHUNK_WORDS = 60
+GRAMMAR_BATCH_SIZE = 8
 
+
+def grammar_chunks(line):
+    """One chunk per sentence; very long run-on sentences are split by words."""
+    chunks = []
+    for sentence in split_sentences(line, require_capital=False):
+        words = sentence.split()
+        for i in range(0, len(words), GRAMMAR_CHUNK_WORDS):
+            chunks.append(" ".join(words[i:i + GRAMMAR_CHUNK_WORDS]))
+    return chunks
+
+
+def correct_grammar(text, engine=None):
+    """
+    Corrects grammatical errors sentence by sentence (so long text is never
+    truncated), preserving line breaks. Returns (corrected, confident, changes).
+    """
     if not text or not text.strip():
-        return "", False
+        return "", False, []
 
-    input_text = "grammar: " + text
+    lines = [grammar_chunks(line) for line in text.strip().split("\n")]
+    chunks = [c for line in lines for c in line]
+    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
 
-    input_ids = grammar_tokenizer(
-        input_text,
-        return_tensors="pt"
-    ).input_ids
+    if chosen in ("ollama", "openai_compat"):
+        outputs = [providers.llm_grammar(chosen, c) for c in chunks]
+    else:
+        tokenizer, model = get_model("grammar")
+        outputs = []
+        for i in range(0, len(chunks), GRAMMAR_BATCH_SIZE):
+            inputs = tokenizer(
+                ["grammar: " + c for c in chunks[i:i + GRAMMAR_BATCH_SIZE]],
+                return_tensors="pt", padding=True, truncation=True, max_length=512,
+            )
+            with inference_mode():
+                output_ids = model.generate(**inputs, max_length=512, num_beams=5)
+            outputs += tokenizer.batch_decode(output_ids, skip_special_tokens=True)
 
-    output_ids = grammar_model.generate(
-        input_ids,
-        max_length=256,
-        num_beams=5
-    )
+    line_numbers = [n for n, line in enumerate(lines) for _ in line]
+    changes = [dict(original=c, corrected=o, changed=c != o, confident=word_overlap(c, o) >= 0.5, line=n)
+               for c, o, n in zip(chunks, outputs, line_numbers)]
+    confident = all(change["confident"] for change in changes)
+    remaining = iter(outputs)
+    corrected = "\n".join(" ".join(next(remaining) for _ in line) for line in lines)
+    return corrected, confident, changes
 
-    corrected = grammar_tokenizer.decode(
-        output_ids[0],
-        skip_special_tokens=True
-    )
-
-    overlap = word_overlap(text, corrected)
-
-    confident = overlap >= 0.5
-
-    return corrected, confident
 
 # ============================================================
 # SYNONYM LOOKUP (WordNet + BERT contextual re-ranking)
 # ============================================================
 
+def wordnet_synsets(word):
+    """Returns [] if WordNet is missing and cannot be downloaded."""
+    try:
+        import nltk
+        from nltk.corpus import wordnet
+        try:
+            return wordnet.synsets(word)
+        except LookupError:
+            nltk.download("wordnet", quiet=True)
+            return wordnet.synsets(word)
+    except (ImportError, LookupError):
+        logger.warning("WordNet is unavailable; run: python -m nltk.downloader wordnet")
+        return []
+
+
 def get_wordnet_candidates(word):
     candidates = set()
-    for syn in wordnet.synsets(word):
+    for syn in wordnet_synsets(word):
         for lemma in syn.lemmas():
             name = lemma.name().replace('_', ' ')
             if name.lower() != word.lower() and ' ' not in name:
@@ -205,19 +384,25 @@ def get_contextual_synonyms(sentence, target_word, max_results=5):
     that are technically valid in isolation but don't fit the context
     (e.g. "felicitous" for "happy" in "I am very happy").
     """
-    masked_sentence = re.sub(
-        rf'\b{re.escape(target_word)}\b',
-        '[MASK]',
-        sentence,
-        count=1,
-        flags=re.IGNORECASE
-    )
+    target_word = target_word.strip()
+    if not target_word:
+        return []
+    match = re.search(rf'(?<!\w){re.escape(target_word)}(?!\w)', sentence, re.IGNORECASE)
+    if not match:
+        return []
 
     candidates = get_wordnet_candidates(target_word)
     if not candidates:
         return []
 
-    predictions = fill_mask(masked_sentence, top_k=100)
+    # Only a window around the word is masked, to stay within BERT's input limit.
+    before = sentence[max(0, match.start() - 500):match.start()].replace("[MASK]", "")
+    after = sentence[match.end():match.end() + 500].replace("[MASK]", "")
+    masked_sentence = f"{before}[MASK]{after}"
+
+    fill_mask = get_model("fill_mask")
+    with inference_mode():
+        predictions = fill_mask(masked_sentence, top_k=100)
     bert_ranked_words = {p['token_str'].strip().lower(): p['score'] for p in predictions}
 
     scored = [(c, bert_ranked_words.get(c, 0.0)) for c in candidates]
@@ -234,38 +419,80 @@ def root():
     return {"status": "AI Writing Assistant backend is running"}
 
 
+@app.get("/capabilities")
+def capabilities():
+    p = providers.provider_status(MODEL_PATH.is_dir())
+    any_paraphrase = any(info["ready"] for info in p["available_engines"].values())
+    return {
+        "paraphrase": any_paraphrase,
+        "grammar": True,
+        "synonyms": True,
+        "summarize": True,
+        "ai_detection": False,
+        "engines": p,
+    }
+
+
+@app.get("/health")
+def health():
+    """Reports load state without triggering any model load."""
+    p = providers.provider_status(MODEL_PATH.is_dir())
+    return {
+        "status": "ok",
+        "capabilities": capabilities(),
+        "paraphraser_weights_found": MODEL_PATH.is_dir(),
+        "engines": p,
+        "models": {n: {"loaded": n in _models, "error": _errors.get(n)} for n in LOADERS},
+    }
+
+
+class TextRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+
+    @field_validator("text")
+    @classmethod
+    def not_blank(cls, value):
+        if not value.strip():
+            raise ValueError("text must not be blank")
+        return value
+
+
 # --- Single sentence ---
 
-class ParaphraseRequest(BaseModel):
-    text: str
-
-
-class ParaphraseResponse(BaseModel):
-    original: str
-    paraphrased: str
-    confident: bool
-
-
-@app.post("/paraphrase", response_model=ParaphraseResponse)
-def paraphrase_endpoint(request: ParaphraseRequest):
-    result, confident = paraphrase(request.text)
-    return ParaphraseResponse(
-        original=request.text,
-        paraphrased=result,
-        confident=confident,
-    )
-
-
-# --- Full paragraph ---
-
-class ParagraphRequest(BaseModel):
-    text: str
+class ParaphraseOptions(TextRequest):
+    mode: Mode = "standard"
+    synonyms_level: int = Field(2, ge=1, le=3)
+    freeze_words: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=20)
+    engine: Optional[Engine] = None
 
 
 class SentenceResult(BaseModel):
     original: str
     paraphrased: str
     confident: bool
+    alternatives: list[str] = []
+
+
+def rewrite(sentence, request):
+    alternatives = paraphrase(sentence, request.mode, request.synonyms_level, request.freeze_words, request.engine)
+    return SentenceResult(original=sentence, paraphrased=alternatives[0] if alternatives else sentence,
+                          confident=bool(alternatives), alternatives=alternatives)
+
+
+class ParaphraseRequest(ParaphraseOptions):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+@app.post("/paraphrase", response_model=SentenceResult)
+def paraphrase_endpoint(request: ParaphraseRequest):
+    return rewrite(request.text, request)
+
+
+# --- Full paragraph ---
+
+class ParagraphRequest(ParaphraseOptions):
+    pass
 
 
 class ParagraphResponse(BaseModel):
@@ -276,12 +503,14 @@ class ParagraphResponse(BaseModel):
 
 @app.post("/paraphrase-paragraph", response_model=ParagraphResponse)
 def paraphrase_paragraph_endpoint(request: ParagraphRequest):
-    sentences = split_sentences(request.text)
-    results = []
-    for s in sentences:
-        paraphrased, confident = paraphrase(s)
-        results.append(SentenceResult(original=s, paraphrased=paraphrased, confident=confident))
-    full_output = " ".join(r.paraphrased for r in results)
+    results, output_lines = [], []
+    for line in request.text.strip().split("\n"):
+        outputs = []
+        for sentence in split_sentences(line):
+            results.append(rewrite(sentence, request))
+            outputs.append(results[-1].paraphrased)
+        output_lines.append(" ".join(outputs))
+    full_output = "\n".join(output_lines)
     return ParagraphResponse(
         original=request.text,
         paraphrased=full_output,
@@ -291,9 +520,9 @@ def paraphrase_paragraph_endpoint(request: ParagraphRequest):
 
 # --- Synonym lookup (context-aware) ---
 
-class SynonymRequest(BaseModel):
-    text: str
-    word: str
+class SynonymRequest(TextRequest):
+    word: str = Field(min_length=1, max_length=64)
+    engine: Optional[Engine] = None
 
 
 class SynonymResponse(BaseModel):
@@ -303,33 +532,97 @@ class SynonymResponse(BaseModel):
 
 @app.post("/synonyms", response_model=SynonymResponse)
 def synonyms_endpoint(request: SynonymRequest):
-    return SynonymResponse(
-        word=request.word,
-        synonyms=get_contextual_synonyms(request.text, request.word),
-    )
+    chosen = providers.resolve_engine(request.engine, MODEL_PATH.is_dir())
+    if chosen in ("ollama", "openai_compat"):
+        syns = providers.llm_synonyms(chosen, request.text, request.word)
+    else:
+        syns = get_contextual_synonyms(request.text, request.word)
+    return SynonymResponse(word=request.word, synonyms=syns)
 # ============================================================
 # GRAMMAR CORRECTION ENDPOINT
 # ============================================================
 
-class GrammarRequest(BaseModel):
-    text: str
+class GrammarRequest(TextRequest):
+    engine: Optional[Engine] = None
 
 
 class GrammarResponse(BaseModel):
     original: str
     corrected: str
     confident: bool
+    changes: list[dict] = []
 
 
 @app.post("/grammar", response_model=GrammarResponse)
 def grammar_endpoint(request: GrammarRequest):
 
-    corrected, confident = correct_grammar(
-        request.text
+    corrected, confident, changes = correct_grammar(
+        request.text, request.engine
     )
 
     return GrammarResponse(
         original=request.text,
-        corrected=corrected if request.text.strip() else request.text,
+        corrected=corrected,
+        changes=changes,
         confident=confident,
     )
+
+
+# ============================================================
+# EXTRACTIVE SUMMARIZER (reuses the MiniLM embedder)
+# ============================================================
+
+def embed(sentences):
+    with inference_mode():
+        return get_model("embedder").encode(sentences, convert_to_tensor=True).tolist()
+
+
+def cosine(a, b):
+    norm = (sum(x * x for x in a) * sum(x * x for x in b)) ** 0.5
+    return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
+
+
+def key_sentences(sentences, ratio):
+    """Centroid similarity plus small position/length bias, picked with MMR; original order."""
+    count = max(1, round(len(sentences) * ratio))
+    if count >= len(sentences):
+        return sentences
+    vectors = embed(sentences)
+    centroid = [sum(column) / len(vectors) for column in zip(*vectors)]
+    scores = [cosine(v, centroid) + 0.1 * (1 - i / len(sentences)) + 0.05 * min(len(t.split()) / 20, 1)
+              for i, (t, v) in enumerate(zip(sentences, vectors))]
+    chosen = []
+    while len(chosen) < count:
+        rest = [i for i in range(len(sentences)) if i not in chosen]
+        chosen.append(max(rest, key=lambda i: 0.7 * scores[i]
+                          - 0.3 * max((cosine(vectors[i], vectors[j]) for j in chosen), default=0)))
+    return [sentences[i] for i in sorted(chosen)]
+
+
+class SummarizeRequest(TextRequest):
+    text: str = Field(min_length=1, max_length=20000)
+    length: Literal["short", "medium", "long"] = "medium"
+    format: Literal["paragraph", "bullets"] = "paragraph"
+    engine: Optional[Engine] = None
+
+
+@app.post("/summarize")
+def summarize_endpoint(request: SummarizeRequest):
+    chosen = providers.resolve_engine(request.engine, MODEL_PATH.is_dir())
+    if chosen in ("ollama", "openai_compat"):
+        summary = providers.llm_summarize(chosen, request.text, request.length, request.format)
+        return {
+            "summary": summary,
+            "original_words": len(request.text.split()),
+            "summary_words": len(summary.replace("•", "").split()),
+            "mode": "abstractive",
+        }
+    sentences = [s for line in request.text.split("\n") for s in split_sentences(line, require_capital=False)]
+    picked = key_sentences(sentences, {"short": 0.2, "medium": 0.4, "long": 0.6}[request.length])
+    summary = "\n".join(f"• {s}" for s in picked) if request.format == "bullets" else " ".join(picked)
+    return {
+        "summary": summary,
+        "original_words": len(request.text.split()),
+        "summary_words": sum(len(s.split()) for s in picked),
+        "mode": "extractive",
+    }
