@@ -30,7 +30,13 @@ async function post(path, body) {
   return data;
 }
 
-const MODES = ["standard", "fluency", "formal", "simple", "creative", "expand", "shorten"];
+const MODES = ["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"];
+const ENGINE_OPTIONS = [
+  ["auto", "Auto"],
+  ["t5", "Local T5"],
+  ["ollama", "Ollama (offline)"],
+  ["openai_compat", "Cloud API (free)"],
+];
 // Character ranges of each sentence within the output, in order.
 function spans(text, list) {
   let from = 0;
@@ -73,6 +79,8 @@ export default function App() {
   const [format, setFormat] = useState("paragraph");
   const limit = mode === "summarize" || mode === "stats" ? 20000 : LIMIT;
   const [compare, setCompare] = useState(false);
+  const [engine, setEngine] = useState("auto");
+  const [engineInfo, setEngineInfo] = useState(null);
   const [history, setHistory] = useState(loadHistory);
   const [stack, setStack] = useState({ past: [], future: [] });
   const typedAt = useRef(0);
@@ -110,7 +118,7 @@ export default function App() {
   }
 
   const frozen = freeze;
-  const options = { mode: style, synonyms_level: level, freeze_words: frozen };
+  const options = { mode: style, synonyms_level: level, freeze_words: frozen, engine };
   const sentences = !result || mode === "summarize" ? []
     : result.sentences ?? (mode === "grammar" ? result.changes.map((c) => ({ ...c, paraphrased: c.corrected })) : [result]);
   const fixes = mode === "grammar" ? sentences.filter((c) => c.changed) : [];
@@ -216,8 +224,8 @@ export default function App() {
     const single = text.length <= 1000 && !/\n|[.!?]\s+\S/.test(text);
     const path = mode === "summarize" ? "/summarize" : mode === "grammar" ? "/grammar" : single ? "/paraphrase" : "/paraphrase-paragraph";
     try {
-      const extra = mode === "summarize" ? { length: ["short", "medium", "long"][length - 1], format }
-        : mode === "grammar" ? {} : options;
+      const extra = mode === "summarize" ? { length: ["short", "medium", "long"][length - 1], format, engine }
+        : mode === "grammar" ? { engine } : options;
       const data = await post(path, { text, ...extra });
       if (id !== run.current) return;
       const next = data.summary ?? data.corrected ?? data.paraphrased;
@@ -309,8 +317,20 @@ export default function App() {
   }
 
   function download(extension) {
+    let blob;
+    if (extension === "doc") {
+      const esc = output
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/\n/g, "<br>");
+      const docHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Writing Assistant</title></head><body style="font-family:Calibri,Arial,sans-serif;line-height:1.6;">${esc}</body></html>`;
+      blob = new Blob([docHtml], { type: "application/msword;charset=utf-8" });
+    } else {
+      blob = new Blob([output], { type: "text/plain;charset=utf-8" });
+    }
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([output], { type: "text/plain;charset=utf-8" }));
+    link.href = URL.createObjectURL(blob);
     link.download = `writing-assistant.${extension}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
@@ -342,7 +362,22 @@ export default function App() {
     <main>
       <header>
         <h1>AI Writing Assistant</h1>
-        <Status api={API} />
+        <div className="header-controls">
+          <select
+            className="engine-select"
+            value={engine}
+            onChange={(e) => setEngine(e.target.value)}
+            aria-label="Rewrite engine"
+            title="Choose offline or cloud rewrite engine"
+          >
+            {ENGINE_OPTIONS.map(([val, label]) => {
+              const ready = val === "auto" ? null : engineInfo?.available_engines?.[val]?.ready;
+              const suffix = ready === true ? " ✓" : ready === false ? " (off)" : "";
+              return <option key={val} value={val}>{label}{suffix}</option>;
+            })}
+          </select>
+          <Status api={API} onEngines={setEngineInfo} />
+        </div>
       </header>
       <nav role="tablist">
         {[["paraphrase", "Paraphraser"], ["grammar", "Grammar Checker"], ["summarize", "Summarizer"], ["stats", "Readability & Stats"]].map(([key, label]) => (
@@ -466,6 +501,8 @@ export default function App() {
             <button className="primary" onClick={copy} disabled={!output}>{toast === "Copied!" ? "Copied!" : "Copy Output"}</button>
             <button onClick={() => download("txt")} disabled={!output}>Export .txt</button>
             <button onClick={() => download("md")} disabled={!output}>Export .md</button>
+            <button onClick={() => download("doc")} disabled={!output}>Export .doc</button>
+            <button onClick={() => window.print()} disabled={!output}>Print / PDF</button>
           </div>
           {mode === "grammar" && result && (
             <p className={result.confident ? "muted" : "kept note"}>

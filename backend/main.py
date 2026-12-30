@@ -7,8 +7,13 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+try:
+    import providers
+except ImportError:
+    from . import providers
 
 # Heavy libraries (torch, transformers, sentence-transformers, nltk) are imported
 # lazily so the server can start, and tests can run, without them.
@@ -39,6 +44,7 @@ app.add_middleware(
     allow_origins=[o.strip().rstrip("/") for o in (os.getenv("CORS_ORIGINS") or DEFAULT_ORIGINS).split(",") if o.strip()],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Rewrite-Engine"],
 )
 
 
@@ -52,6 +58,11 @@ class ModelUnavailable(Exception):
 
 @app.exception_handler(ModelUnavailable)
 def model_unavailable_handler(request, exc):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(providers.ProviderError)
+def provider_error_handler(request, exc):
     return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
@@ -204,12 +215,14 @@ MODES = {
     "standard": {},
     "fluency": dict(temperature=0.9, similarity_min=0.88, overlap_max=0.70),
     "formal": dict(temperature=1.0, top_p=0.85, similarity_min=0.87),
+    "academic": dict(temperature=0.95, top_p=0.85, similarity_min=0.87),
     "simple": dict(temperature=1.0, top_p=0.8, ratio=(0.0, 1.1)),
     "creative": dict(temperature=1.5, top_p=0.95, num_candidates=12, similarity_min=0.80),
     "expand": dict(num_candidates=12, ratio=(1.1, 2.0)),
     "shorten": dict(num_candidates=12, overlap_max=0.75, ratio=(0.0, 0.9)),
 }
-Mode = Literal["standard", "fluency", "formal", "simple", "creative", "expand", "shorten"]
+Mode = Literal["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"]
+Engine = Literal["auto", "t5", "ollama", "openai_compat"]
 
 
 def mode_settings(mode="standard", level=2):
@@ -229,19 +242,37 @@ def term_pattern(term):
 
 
 def keep_frozen(original, candidate, terms):
-    """Returns the candidate with original casing restored, or None if a term was lost."""
+    """Returns the candidate with original casing restored per occurrence, or None if a term was lost."""
     for term in terms:
         pattern = term_pattern(term)
         found = pattern.findall(original)
         if len(pattern.findall(candidate)) < len(found):
             return None
         if found:
-            candidate = pattern.sub(lambda m: found[0], candidate)
+            originals = iter(found)
+            candidate = pattern.sub(lambda m, it=originals, fallback=found[0]: next(it, fallback), candidate)
     return candidate
 
 
-def paraphrase(sentence, mode="standard", level=2, freeze_words=()):
+def paraphrase(sentence, mode="standard", level=2, freeze_words=(), engine=None):
     """Up to three distinct rewrites that pass every safety gate, best first."""
+    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
+    if chosen in ("ollama", "openai_compat"):
+        raw_alts = providers.llm_paraphrase(chosen, sentence, mode, level, freeze_words)
+        normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
+        seen, alternatives = {normalize(sentence)}, []
+        for text in raw_alts:
+            checked = keep_frozen(sentence, text, freeze_words)
+            if checked is None or normalize(checked) in seen:
+                continue
+            if introduces_new_entities(sentence, checked):
+                continue
+            seen.add(normalize(checked))
+            alternatives.append(checked)
+            if len(alternatives) == 3:
+                break
+        return alternatives
+
     settings = mode_settings(mode, level)
     candidates = generate_candidates(
         sentence, settings["num_candidates"], settings["temperature"], settings["top_p"])
@@ -281,27 +312,31 @@ def grammar_chunks(line):
     return chunks
 
 
-def correct_grammar(text):
+def correct_grammar(text, engine=None):
     """
     Corrects grammatical errors sentence by sentence (so long text is never
-    truncated), preserving line breaks. Returns (corrected, confident).
+    truncated), preserving line breaks. Returns (corrected, confident, changes).
     """
     if not text or not text.strip():
         return "", False, []
 
     lines = [grammar_chunks(line) for line in text.strip().split("\n")]
     chunks = [c for line in lines for c in line]
-    tokenizer, model = get_model("grammar")
+    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
 
-    outputs = []
-    for i in range(0, len(chunks), GRAMMAR_BATCH_SIZE):
-        inputs = tokenizer(
-            ["grammar: " + c for c in chunks[i:i + GRAMMAR_BATCH_SIZE]],
-            return_tensors="pt", padding=True, truncation=True, max_length=512,
-        )
-        with inference_mode():
-            output_ids = model.generate(**inputs, max_length=512, num_beams=5)
-        outputs += tokenizer.batch_decode(output_ids, skip_special_tokens=True)
+    if chosen in ("ollama", "openai_compat"):
+        outputs = [providers.llm_grammar(chosen, c) for c in chunks]
+    else:
+        tokenizer, model = get_model("grammar")
+        outputs = []
+        for i in range(0, len(chunks), GRAMMAR_BATCH_SIZE):
+            inputs = tokenizer(
+                ["grammar: " + c for c in chunks[i:i + GRAMMAR_BATCH_SIZE]],
+                return_tensors="pt", padding=True, truncation=True, max_length=512,
+            )
+            with inference_mode():
+                output_ids = model.generate(**inputs, max_length=512, num_beams=5)
+            outputs += tokenizer.batch_decode(output_ids, skip_special_tokens=True)
 
     line_numbers = [n for n, line in enumerate(lines) for _ in line]
     changes = [dict(original=c, corrected=o, changed=c != o, confident=word_overlap(c, o) >= 0.5, line=n)
@@ -386,17 +421,27 @@ def root():
 
 @app.get("/capabilities")
 def capabilities():
-    return {"paraphrase": MODEL_PATH.is_dir(), "grammar": True, "synonyms": True,
-            "summarize": True, "ai_detection": False}
+    p = providers.provider_status(MODEL_PATH.is_dir())
+    any_paraphrase = any(info["ready"] for info in p["available_engines"].values())
+    return {
+        "paraphrase": any_paraphrase,
+        "grammar": True,
+        "synonyms": True,
+        "summarize": True,
+        "ai_detection": False,
+        "engines": p,
+    }
 
 
 @app.get("/health")
 def health():
     """Reports load state without triggering any model load."""
+    p = providers.provider_status(MODEL_PATH.is_dir())
     return {
         "status": "ok",
         "capabilities": capabilities(),
         "paraphraser_weights_found": MODEL_PATH.is_dir(),
+        "engines": p,
         "models": {n: {"loaded": n in _models, "error": _errors.get(n)} for n in LOADERS},
     }
 
@@ -419,6 +464,7 @@ class ParaphraseOptions(TextRequest):
     synonyms_level: int = Field(2, ge=1, le=3)
     freeze_words: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]] = Field(
         default_factory=list, max_length=20)
+    engine: Optional[Engine] = None
 
 
 class SentenceResult(BaseModel):
@@ -429,7 +475,7 @@ class SentenceResult(BaseModel):
 
 
 def rewrite(sentence, request):
-    alternatives = paraphrase(sentence, request.mode, request.synonyms_level, request.freeze_words)
+    alternatives = paraphrase(sentence, request.mode, request.synonyms_level, request.freeze_words, request.engine)
     return SentenceResult(original=sentence, paraphrased=alternatives[0] if alternatives else sentence,
                           confident=bool(alternatives), alternatives=alternatives)
 
@@ -494,7 +540,7 @@ def synonyms_endpoint(request: SynonymRequest):
 # ============================================================
 
 class GrammarRequest(TextRequest):
-    pass
+    engine: Optional[Engine] = None
 
 
 class GrammarResponse(BaseModel):
@@ -508,7 +554,7 @@ class GrammarResponse(BaseModel):
 def grammar_endpoint(request: GrammarRequest):
 
     corrected, confident, changes = correct_grammar(
-        request.text
+        request.text, request.engine
     )
 
     return GrammarResponse(
@@ -554,12 +600,26 @@ class SummarizeRequest(TextRequest):
     text: str = Field(min_length=1, max_length=20000)
     length: Literal["short", "medium", "long"] = "medium"
     format: Literal["paragraph", "bullets"] = "paragraph"
+    engine: Optional[Engine] = None
 
 
 @app.post("/summarize")
 def summarize_endpoint(request: SummarizeRequest):
+    chosen = providers.resolve_engine(request.engine, MODEL_PATH.is_dir())
+    if chosen in ("ollama", "openai_compat"):
+        summary = providers.llm_summarize(chosen, request.text, request.length, request.format)
+        return {
+            "summary": summary,
+            "original_words": len(request.text.split()),
+            "summary_words": len(summary.replace("•", "").split()),
+            "mode": "abstractive",
+        }
     sentences = [s for line in request.text.split("\n") for s in split_sentences(line, require_capital=False)]
     picked = key_sentences(sentences, {"short": 0.2, "medium": 0.4, "long": 0.6}[request.length])
     summary = "\n".join(f"• {s}" for s in picked) if request.format == "bullets" else " ".join(picked)
-    return {"summary": summary, "original_words": len(request.text.split()),
-            "summary_words": sum(len(s.split()) for s in picked)}
+    return {
+        "summary": summary,
+        "original_words": len(request.text.split()),
+        "summary_words": sum(len(s.split()) for s in picked),
+        "mode": "extractive",
+    }
