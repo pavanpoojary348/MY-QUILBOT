@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import logging
 import os
 import re
@@ -193,11 +194,48 @@ def semantic_similarities(original, candidates):
 
 
 MAX_PARAPHRASE_TOKENS = 128
+PARAPHRASER_META_FILE = "my_quilbot_meta.json"
+MODE_PREFIXES = {
+    "standard": "paraphrase: ",
+    "fluency": "fluency: ",
+    "formal": "formal: ",
+    "academic": "academic: ",
+    "simple": "simple: ",
+    "creative": "creative: ",
+    "expand": "expand: ",
+    "shorten": "shorten: ",
+}
+_meta_cache = {"key": None, "mode_prefixes": False}
 
 
-def generate_candidates(sentence, num_candidates=8, temperature=1.2, top_p=0.9):
+def paraphraser_mode_prefixes():
+    """True when PARAPHRASER_MODE_PREFIXES=1 or model dir has v7 metadata."""
+    override = (os.getenv("PARAPHRASER_MODE_PREFIXES") or "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    meta_path = MODEL_PATH / PARAPHRASER_META_FILE
+    try:
+        mtime = meta_path.stat().st_mtime
+    except OSError:
+        return False
+    key = (str(meta_path), mtime)
+    if _meta_cache["key"] != key:
+        enabled = False
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            enabled = bool(isinstance(data, dict) and data.get("mode_prefixes"))
+        except Exception:
+            enabled = False
+        _meta_cache.update({"key": key, "mode_prefixes": enabled})
+    return bool(_meta_cache["mode_prefixes"])
+
+
+def generate_candidates(sentence, num_candidates=8, temperature=1.2, top_p=0.9, mode="standard"):
     tokenizer, model = get_model("paraphraser")
-    inputs = tokenizer("paraphrase: " + sentence, return_tensors="pt")
+    prefix = MODE_PREFIXES.get(mode, "paraphrase: ") if paraphraser_mode_prefixes() else "paraphrase: "
+    inputs = tokenizer(prefix + sentence, return_tensors="pt")
     # Too long for the model: keep the original instead of silently cutting it.
     if inputs.input_ids.shape[-1] > MAX_PARAPHRASE_TOKENS:
         return []
@@ -221,8 +259,30 @@ def pick_best(candidates, original, similarity_min=0.85, overlap_min=0.10, overl
         and not introduces_new_entities(original, c[0])
     ]
     if valid:
-        return min(valid, key=lambda c: c[1])
+        return max(valid, key=lambda c: _candidate_score(original, c))
     return None
+
+
+def _candidate_score(original, candidate, mode="standard", target_ratio=None):
+    """Composite QuillBot-style ranker balancing meaning, novelty, length fit, and clean ending."""
+    text, overlap, similarity = candidate
+    # Prioritize meaning preservation first, then lexical novelty (more distinct phrasing),
+    # then target-length fit for shorten/expand modes.
+    score = 0.80 * similarity + 0.10 * (1.0 - overlap)
+
+    src_len = max(len(original.split()), 1)
+    ratio = len(text.split()) / src_len
+    if target_ratio is not None:
+        score += 0.10 * max(0.0, 1.0 - abs(ratio - target_ratio) / 0.8)
+    elif mode == "shorten":
+        score += 0.10 * max(0.0, 1.0 - abs(ratio - 0.72) / 0.8)
+    elif mode == "expand":
+        score += 0.10 * max(0.0, 1.0 - abs(ratio - 1.35) / 1.0)
+
+    # Slight penalty when ending punctuation vanishes unexpectedly.
+    if original.rstrip().endswith((".", "!", "?")) and not text.rstrip().endswith((".", "!", "?")):
+        score -= 0.08
+    return score
 
 
 # Modes only tune sampling and filtering of the one paraphraser model; none is
@@ -295,11 +355,12 @@ def _paraphrase_with_engine(sentence, chosen, mode="standard", level=2, freeze_w
 
     settings = mode_settings(mode, level)
     candidates = generate_candidates(
-        sentence, settings["num_candidates"], settings["temperature"], settings["top_p"])
+        sentence, settings["num_candidates"], settings["temperature"], settings["top_p"], mode)
     normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
     seen, alternatives = {normalize(sentence)}, []
     low, high = settings["ratio"]
-    for text, overlap, similarity in sorted(candidates, key=lambda c: c[1]):
+    ranked = sorted(candidates, key=lambda c: _candidate_score(sentence, c, mode=mode), reverse=True)
+    for text, overlap, similarity in ranked:
         text = keep_frozen(sentence, text, freeze_words)
         if text is None or normalize(text) in seen:
             continue
@@ -471,6 +532,8 @@ def _build_capabilities(provider_info, ml=None):
     if ml is None:
         ml = _ml_deps()
     avail = provider_info["available_engines"]
+    if "t5" in avail:
+        avail["t5"]["mode_prefixes"] = paraphraser_mode_prefixes()
     llm_ready = avail["openai_compat"]["ready"] or avail["ollama"]["ready"]
     return {
         "paraphrase": llm_ready or ml["paraphrase"],
@@ -516,6 +579,7 @@ def health():
         "status": "ok",
         "capabilities": _build_capabilities(p, ml),
         "paraphraser_weights_found": MODEL_PATH.is_dir(),
+        "paraphraser_mode_prefixes": paraphraser_mode_prefixes(),
         "engines": p,
         "models": {n: {"loaded": n in _models, "error": _errors.get(n)} for n in LOADERS},
     }
@@ -540,6 +604,7 @@ class ParaphraseOptions(TextRequest):
     freeze_words: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]] = Field(
         default_factory=list, max_length=20)
     engine: Optional[Engine] = None
+    polish_grammar: bool = False
 
 
 class SentenceResult(BaseModel):
@@ -547,6 +612,38 @@ class SentenceResult(BaseModel):
     paraphrased: str
     confident: bool
     alternatives: list[str] = []
+
+
+def _maybe_polish_grammar(sentence, alternatives, chosen, enabled, dedupe=True):
+    """Optional QuillBot-style downstream grammar cleanup pass."""
+    if not enabled or not alternatives:
+        return alternatives
+    try:
+        if chosen in ("ollama", "openai_compat"):
+            cleaned = providers.llm_grammar_batch(chosen, alternatives)
+        else:
+            tokenizer, model = get_model("grammar")
+            inputs = tokenizer(
+                ["grammar: " + a for a in alternatives],
+                return_tensors="pt", padding=True, truncation=True, max_length=512,
+            )
+            with inference_mode():
+                output_ids = model.generate(**inputs, max_length=512, num_beams=4)
+            cleaned = tokenizer.batch_decode(output_ids, skip_special_tokens=True)
+    except Exception as exc:
+        logger.warning("Downstream grammar polish skipped (%s)", exc)
+        return alternatives
+    if not dedupe:
+        return [(fixed or orig_alt).strip() for orig_alt, fixed in zip(alternatives, cleaned)]
+    seen = set()
+    polished = []
+    for orig_alt, fixed in zip(alternatives, cleaned):
+        text = (fixed or orig_alt).strip()
+        key = " ".join(re.findall(r"\w+", text.lower()))
+        if text and key not in seen:
+            seen.add(key)
+            polished.append(text)
+    return polished or alternatives
 
 
 def _to_sentence_result(sentence, alternatives):
@@ -565,13 +662,12 @@ class ParaphraseRequest(ParaphraseOptions):
 
 @app.post("/paraphrase", response_model=SentenceResult)
 def paraphrase_endpoint(request: ParaphraseRequest, response: Response):
-    used, result = _run_with_engine(
-        request.engine,
-        lambda chosen: _to_sentence_result(
-            request.text,
-            _paraphrase_with_engine(request.text, chosen, request.mode, request.synonyms_level, request.freeze_words),
-        ),
-    )
+    def run_single(chosen):
+        alts = _paraphrase_with_engine(request.text, chosen, request.mode, request.synonyms_level, request.freeze_words)
+        alts = _maybe_polish_grammar(request.text, alts, chosen, request.polish_grammar)
+        return _to_sentence_result(request.text, alts)
+
+    used, result = _run_with_engine(request.engine, run_single)
     response.headers["X-Rewrite-Engine"] = used
     return result
 
@@ -598,17 +694,33 @@ def paraphrase_paragraph_endpoint(request: ParagraphRequest, response: Response)
             raw_batch = providers.llm_paraphrase_batch(
                 chosen, flat, request.mode, request.synonyms_level, request.freeze_words
             )
-            return [
+            results = [
                 _to_sentence_result(s, _filter_llm_alternatives(s, alts, request.freeze_words))
                 for s, alts in zip(flat, raw_batch)
             ]
-        return [
-            _to_sentence_result(
-                s,
-                _paraphrase_with_engine(s, chosen, request.mode, request.synonyms_level, request.freeze_words),
+        else:
+            results = [
+                _to_sentence_result(
+                    s,
+                    _paraphrase_with_engine(s, chosen, request.mode, request.synonyms_level, request.freeze_words),
+                )
+                for s in flat
+            ]
+        if request.polish_grammar and results:
+            polished_top = _maybe_polish_grammar(
+                request.text, [r.paraphrased for r in results], chosen, True, dedupe=False
             )
-            for s in flat
-        ]
+            if len(polished_top) == len(results):
+                results = [
+                    SentenceResult(
+                        original=r.original,
+                        paraphrased=p,
+                        confident=r.confident,
+                        alternatives=[p, *[a for a in r.alternatives if a != p]][:3] if r.alternatives else [],
+                    )
+                    for r, p in zip(results, polished_top)
+                ]
+        return results
 
     used, results = _run_with_engine(request.engine, run_paragraph)
     response.headers["X-Rewrite-Engine"] = used

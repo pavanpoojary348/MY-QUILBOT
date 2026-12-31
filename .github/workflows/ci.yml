@@ -21,7 +21,9 @@ jobs:
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
       - name: Compile check
-        run: python -m py_compile providers.py main.py tests/test_providers.py tests/test_api.py
+        run: python -m py_compile providers.py main.py tests/test_providers.py tests/test_api.py ../experiments/v7_utils.py ../experiments/prepare_dataset_v7.py ../experiments/train_model_v7.py ../experiments/run_eval_v7.py ../experiments/export_onnx.py ../experiments/test_v7_pipeline.py
+      - name: Run v7 pipeline unit tests
+        run: python -m unittest discover -s ../experiments -p test_v7_pipeline.py -v
       - name: Run pytest
         run: pytest -v
 

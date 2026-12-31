@@ -252,3 +252,65 @@ def test_auto_mode_falls_back_when_cloud_fails(monkeypatch):
     assert res.status_code == 200
     assert res.headers.get("X-Rewrite-Engine") == "t5"
     assert res.json()["confident"] is True
+
+
+def test_paraphraser_mode_prefixes_autodetect(monkeypatch, tmp_path):
+    seen_prompts = []
+
+    class CaptureTokenizer(FakeTokenizer):
+        def __call__(self, text, **kwargs):
+            seen_prompts.append(text)
+            return super().__call__(text, **kwargs)
+
+    monkeypatch.setattr(main, "get_model", lambda name: (CaptureTokenizer(), FakeModel()))
+    monkeypatch.setattr(main, "MODEL_PATH", tmp_path)
+    monkeypatch.delenv("PARAPHRASER_MODE_PREFIXES", raising=False)
+    monkeypatch.setattr(main, "_meta_cache", {"key": None, "mode_prefixes": False})
+
+    # Legacy v6 (no metadata file): always uses "paraphrase: "
+    main.generate_candidates("The cat sat.", mode="formal")
+    assert seen_prompts[-1] == "paraphrase: The cat sat."
+    assert client.get("/health").json()["paraphraser_mode_prefixes"] is False
+
+    # v7 (with my_quilbot_meta.json): uses true mode control prefixes
+    (tmp_path / "my_quilbot_meta.json").write_text('{"version": 7, "mode_prefixes": true}', encoding="utf-8")
+    main.generate_candidates("The cat sat.", mode="formal")
+    main.generate_candidates("The cat sat.", mode="simple")
+    main.generate_candidates("The cat sat.", mode="standard")
+    assert seen_prompts[-3:] == ["formal: The cat sat.", "simple: The cat sat.", "paraphrase: The cat sat."]
+    assert client.get("/health").json()["paraphraser_mode_prefixes"] is True
+
+    # Env override forces off even when metadata exists
+    monkeypatch.setenv("PARAPHRASER_MODE_PREFIXES", "0")
+    main.generate_candidates("The cat sat.", mode="formal")
+    assert seen_prompts[-1] == "paraphrase: The cat sat."
+
+
+def test_candidate_score_balances_meaning_and_mode_length():
+    orig = "The team completed the project early."
+    high_sim = ("Our team finished the project ahead of schedule.", 0.45, 0.94)
+    drifting = ("Groups wrap stuff up quick.", 0.15, 0.85)
+    assert main._candidate_score(orig, high_sim) > main._candidate_score(orig, drifting)
+
+    short_c = ("Team finished early.", 0.40, 0.90)
+    long_c = ("Our entire team successfully finished the assigned project well ahead of schedule.", 0.40, 0.90)
+    assert main._candidate_score(orig, short_c, mode="shorten") > main._candidate_score(orig, long_c, mode="shorten")
+    assert main._candidate_score(orig, long_c, mode="expand") > main._candidate_score(orig, short_c, mode="expand")
+
+
+def test_polish_grammar_single_and_paragraph(monkeypatch):
+    def fake_grammar_batch(engine, items):
+        return [s.replace("dont", "doesn't") for s in items]
+
+    monkeypatch.setattr(main.providers, "fallback_chain", lambda req, t5_ok: ["openai_compat"])
+    monkeypatch.setattr(main.providers, "llm_paraphrase", lambda *a, **k: ["He dont like rain."])
+    monkeypatch.setattr(main.providers, "llm_grammar_batch", fake_grammar_batch)
+    res = client.post("/paraphrase", json={"text": "He dislikes the rain.", "polish_grammar": True})
+    assert res.status_code == 200
+    assert res.json()["paraphrased"] == "He doesn't like rain."
+
+    # Duplicate sentences in a paragraph must NOT collapse during downstream grammar polish.
+    monkeypatch.setattr(main.providers, "llm_paraphrase_batch", lambda *a, **k: [["He dont like it."], ["He dont like it."]])
+    p_res = client.post("/paraphrase-paragraph", json={"text": "One sentence. Two sentence.", "polish_grammar": True})
+    assert p_res.status_code == 200
+    assert [s["paraphrased"] for s in p_res.json()["sentences"]] == ["He doesn't like it.", "He doesn't like it."]

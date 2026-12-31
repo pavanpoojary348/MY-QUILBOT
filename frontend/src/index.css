@@ -74,6 +74,8 @@ button { min-width: 38px; }
 .change-pill { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 99px; font-size: 0.78rem; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .history-header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 .history-header p { margin: 0; }
+.checkbox-row { cursor: pointer; font-size: 0.9rem; }
+.checkbox-row input { width: 18px; height: 18px; accent-color: var(--accent); }
 @media print {
   header, nav, .options, .actions, .picker, .banner, .toast, .history, .panes > section:first-child, .count { display: none !important; }
   body, main, .output { background: #fff !important; color: #111 !important; border: 0 !important; height: auto !important; overflow: visible !important; }

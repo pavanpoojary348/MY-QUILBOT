@@ -109,6 +109,7 @@ export default function App() {
   const [style, setStyle] = useState(prefs.style ?? "standard");
   const [level, setLevel] = useState(prefs.level ?? 2);
   const [freeze, setFreeze] = useState([]);
+  const [polishGrammar, setPolishGrammar] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(null); // sentence being re-phrased
   const [length, setLength] = useState(2);
@@ -175,7 +176,7 @@ export default function App() {
   }
 
   const frozen = freeze;
-  const options = { mode: style, synonyms_level: level, freeze_words: frozen, engine };
+  const options = { mode: style, synonyms_level: level, freeze_words: frozen, engine, polish_grammar: polishGrammar };
   const sentences = !result || mode === "summarize" ? []
     : result.sentences ?? (mode === "grammar" ? result.changes.map((c) => ({ ...c, paraphrased: c.corrected })) : [result]);
   const fixes = mode === "grammar" ? sentences.filter((c) => c.changed) : [];
@@ -457,6 +458,10 @@ export default function App() {
           <label>Synonyms: {["Low", "Medium", "High"][level - 1]}
             <input type="range" min="1" max="3" value={level} onChange={(e) => setLevel(Number(e.target.value))} />
           </label>
+          <label className="checkbox-row">
+            <input type="checkbox" checked={polishGrammar} onChange={(e) => setPolishGrammar(e.target.checked)} />
+            Polish grammar after paraphrasing
+          </label>
           <div className="actions">
             {freeze.map((term) => (
               <button key={term} aria-label={`Unfreeze ${term}`} onClick={() => setFreeze(freeze.filter((f) => f !== term))}>{term} ×</button>
@@ -505,12 +510,18 @@ export default function App() {
           </div>
         </section>
 
-        {mode === "stats" ? <Stats text={input} onSendToParaphrase={(sentence) => {
-          remember();
-          setMode("paraphrase");
-          setStyle("shorten");
-          reset(sentence);
-        }} /> : <section aria-live="polite">
+        {mode === "stats" ? (
+          <Stats
+            text={input}
+            onSendToParaphrase={(sentence) => {
+              remember();
+              setMode("paraphrase");
+              setStyle("shorten");
+              reset(sentence);
+            }}
+            onReplaceText={(nextText) => change(nextText)}
+          />
+        ) : <section aria-live="polite">
           <div className="output">
             {loading ? (
               <div aria-label="Loading">{[90, 100, 70].map((w) => <div key={w} className="skeleton" style={{ width: `${w}%` }} />)}</div>
