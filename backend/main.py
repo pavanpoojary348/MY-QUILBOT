@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 
@@ -25,13 +27,21 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def resolve_model_path():
-    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/) or the default."""
-    path = Path(os.getenv("PARAPHRASER_MODEL_PATH") or "../models/paraphraser-v6").expanduser()
-    return (path if path.is_absolute() else BASE_DIR / path).resolve()
+    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/), else v7 if present, else v6."""
+    configured = os.getenv("PARAPHRASER_MODEL_PATH")
+    if configured:
+        path = Path(configured).expanduser()
+        return (path if path.is_absolute() else BASE_DIR / path).resolve()
+    v7 = (BASE_DIR / "../models/paraphraser-v7").resolve()
+    if v7.is_dir():
+        return v7
+    return (BASE_DIR / "../models/paraphraser-v6").resolve()
 
 
 MODEL_PATH = resolve_model_path()
 GRAMMAR_MODEL_PATH = "vennify/t5-base-grammar-correction"
+NLI_MODEL_PATH = os.getenv("NLI_MODEL_PATH") or "cross-encoder/nli-deberta-v3-xsmall"
+NLI_CONTRADICTION_THRESHOLD = float(os.getenv("NLI_CONTRADICTION_THRESHOLD") or "0.60")
 
 
 # ============================================================
@@ -70,7 +80,20 @@ def provider_error_handler(request, exc):
 
 def _load_t5(path):
     from transformers import T5ForConditionalGeneration, T5Tokenizer
-    return T5Tokenizer.from_pretrained(path), T5ForConditionalGeneration.from_pretrained(path).eval()
+    p = Path(path)
+    try:
+        tokenizer = T5Tokenizer.from_pretrained(path)
+    except Exception:
+        # Windows C++ sentencepiece fails on paths with combining Unicode characters (e.g. "Tài liệu").
+        if not (p / "spiece.model").is_file():
+            raise
+        with tempfile.TemporaryDirectory(prefix="t5tok_") as tmp:
+            for name in ("spiece.model", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json"):
+                src = p / name
+                if src.is_file():
+                    shutil.copy2(src, Path(tmp) / name)
+            tokenizer = T5Tokenizer.from_pretrained(tmp)
+    return tokenizer, T5ForConditionalGeneration.from_pretrained(path).eval()
 
 
 def _load_paraphraser():
@@ -91,11 +114,17 @@ def _load_fill_mask():
     return pipeline("fill-mask", model="bert-base-uncased")
 
 
+def _load_nli():
+    from sentence_transformers import CrossEncoder
+    return CrossEncoder(NLI_MODEL_PATH)
+
+
 LOADERS = {
     "paraphraser": _load_paraphraser,
     "grammar": lambda: _load_t5(GRAMMAR_MODEL_PATH),
     "embedder": _load_embedder,
     "fill_mask": _load_fill_mask,
+    "nli": _load_nli,
 }
 _models, _errors = {}, {}
 _lock = threading.Lock()
@@ -191,6 +220,44 @@ def semantic_similarities(original, candidates):
     from sentence_transformers import util
     emb = get_model("embedder").encode([original, *candidates], convert_to_tensor=True)
     return util.cos_sim(emb[0], emb[1:])[0].tolist()
+
+
+def _nli_contradiction_probs(original, candidates):
+    """Bidirectional NLI contradiction probability per candidate. Returns None if disabled/unavailable."""
+    enabled = (os.getenv("NLI_ENABLED") or "1").strip().lower()
+    if enabled in ("0", "false", "no") or not candidates:
+        return None
+    try:
+        model = get_model("nli")
+        id2label = getattr(getattr(model, "model", None), "config", None)
+        label_map = getattr(id2label, "id2label", None) or {0: "contradiction", 1: "entailment", 2: "neutral"}
+        contra_idx = next(
+            (int(idx) for idx, name in label_map.items() if "contradict" in str(name).lower()),
+            0,
+        )
+        pairs = []
+        for cand in candidates:
+            pairs.append((original, cand))
+            pairs.append((cand, original))
+        with inference_mode():
+            probs = model.predict(pairs, apply_softmax=True)
+        scores = []
+        for i in range(len(candidates)):
+            fwd = float(probs[2 * i][contra_idx])
+            rev = float(probs[2 * i + 1][contra_idx])
+            scores.append(max(fwd, rev))
+        return scores
+    except Exception as exc:
+        logger.warning("NLI contradiction check skipped (%s)", exc)
+        return None
+
+
+def filter_contradictions(original, candidates):
+    """Drop candidates that contradict the original sentence (falls open if NLI is unavailable)."""
+    scores = _nli_contradiction_probs(original, candidates)
+    if scores is None:
+        return candidates
+    return [c for c, score in zip(candidates, scores) if score < NLI_CONTRADICTION_THRESHOLD]
 
 
 MAX_PARAPHRASE_TOKENS = 128
@@ -360,6 +427,7 @@ def _paraphrase_with_engine(sentence, chosen, mode="standard", level=2, freeze_w
     seen, alternatives = {normalize(sentence)}, []
     low, high = settings["ratio"]
     ranked = sorted(candidates, key=lambda c: _candidate_score(sentence, c, mode=mode), reverse=True)
+    survivors = []
     for text, overlap, similarity in ranked:
         text = keep_frozen(sentence, text, freeze_words)
         if text is None or normalize(text) in seen:
@@ -369,10 +437,11 @@ def _paraphrase_with_engine(sentence, chosen, mode="standard", level=2, freeze_w
         if pick_best([(text, overlap, similarity)], sentence, settings["similarity_min"],
                      settings["overlap_min"], settings["overlap_max"]):
             seen.add(normalize(text))
-            alternatives.append(text)
-            if len(alternatives) == 3:
-                break
-    return alternatives
+            survivors.append(text)
+    if not survivors:
+        return []
+    # Run NLI contradiction gate only on surviving candidates (fast: usually <= 6 short pairs).
+    return filter_contradictions(sentence, survivors)[:3]
 
 
 def paraphrase(sentence, mode="standard", level=2, freeze_words=(), engine=None):

@@ -46,6 +46,7 @@ def fakes(monkeypatch):
     monkeypatch.setattr(main, "inference_mode", nullcontext)
     monkeypatch.setattr(main, "semantic_similarities", lambda o, c: [0.95] * len(c))
     monkeypatch.setattr(main, "get_wordnet_candidates", lambda w: {"glad", "felicitous"})
+    monkeypatch.setattr(main, "filter_contradictions", lambda o, c: c)
 
 
 def test_split_sentences():
@@ -314,3 +315,36 @@ def test_polish_grammar_single_and_paragraph(monkeypatch):
     p_res = client.post("/paraphrase-paragraph", json={"text": "One sentence. Two sentence.", "polish_grammar": True})
     assert p_res.status_code == 200
     assert [s["paraphrased"] for s in p_res.json()["sentences"]] == ["He doesn't like it.", "He doesn't like it."]
+
+
+def test_nli_contradiction_gate_filters_flips(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(main, "inference_mode", nullcontext)
+    monkeypatch.delenv("NLI_ENABLED", raising=False)
+
+    class FakeNLI:
+        model = SimpleNamespace(config=SimpleNamespace(id2label={0: "contradiction", 1: "entailment", 2: "neutral"}))
+
+        def predict(self, pairs, apply_softmax=True):
+            out = []
+            for a, b in pairs:
+                if "despite" in (a + b).lower():
+                    out.append([0.92, 0.05, 0.03])
+                else:
+                    out.append([0.04, 0.90, 0.06])
+            return out
+
+    monkeypatch.setattr(main, "get_model", lambda name: FakeNLI())
+    kept = main.filter_contradictions(
+        "I am very happy because I got a new job.",
+        ["Despite having a new job, I am very happy.", "I am happy because I landed a new job."],
+    )
+    assert kept == ["I am happy because I landed a new job."]
+
+    # Graceful fail-open when NLI is unavailable.
+    def broken_get(name):
+        raise main.ModelUnavailable("offline")
+
+    monkeypatch.setattr(main, "get_model", broken_get)
+    raw = ["One option.", "Two option."]
+    assert main.filter_contradictions("Source.", raw) == raw

@@ -39,6 +39,7 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--warmup-ratio", type=float, default=0.06)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--fp16", action="store_true", help="Force fp16 on non-bf16 GPUs (T5 can produce NaN loss in fp16).")
     args = parser.parse_args()
 
     import torch
@@ -71,8 +72,10 @@ def main() -> None:
     )
 
     data_collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=model)
+    # T5 activations often overflow fp16 (NaN loss), so default to bf16 when supported or fp32 otherwise.
     use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-    use_fp16 = torch.cuda.is_available() and not use_bf16
+    use_fp16 = bool(args.fp16 and torch.cuda.is_available() and not use_bf16)
+    print(f"Device: {'cuda' if torch.cuda.is_available() else 'cpu'} | bf16={use_bf16} | fp16={use_fp16}")
 
     training_args = Seq2SeqTrainingArguments(
         output_dir=args.checkpoints_dir,
