@@ -1,18 +1,27 @@
+import { splitSentences } from "./utils/text.js";
+
 const STOP = new Set("a an and are as at be but by for from had has have he her his i if in is it its my not of on or our she so that the their them there they this to was we were will with you your".split(" "));
 const LABELS = [[90, "Very Easy"], [80, "Easy"], [70, "Fairly Easy"], [60, "Standard"], [50, "Fairly Difficult"], [30, "Difficult"], [-Infinity, "Very Difficult"]];
 const FILLERS = new Set(["very", "really", "just", "actually", "basically", "literally", "extremely", "quite", "rather", "somewhat", "simply", "clearly"]);
-const PASSIVE_RE = /\b(?:am|is|are|was|were|be|been|being)\s+(?:[a-z]+ed|built|made|done|seen|given|taken|written|found|shown|kept|held|sent|said|told|known|paid)\b/gi;
+const ADJECTIVE_PARTICIPLES = new Set([
+  "tired", "excited", "interested", "bored", "worried", "confused", "pleased", "surprised",
+  "married", "scared", "annoyed", "prepared", "satisfied", "relaxed", "amazed", "crowded",
+  "complicated", "detailed", "advanced", "limited", "related", "connected", "located",
+  "focused", "committed", "dedicated", "organized", "balanced", "qualified", "experienced",
+  "determined", "involved", "concerned", "convinced",
+]);
+const PASSIVE_RE = /\b(?:am|is|are|was|were|be|been|being)\s+(?:[a-z]+ed|broken|built|chosen|cut|done|drawn|driven|eaten|forgotten|found|given|grown|held|hidden|hit|kept|known|left|lost|made|met|paid|proven|put|read|ridden|risen|said|seen|sent|set|shaken|shown|sold|spent|spoken|stolen|sworn|taken|taught|thought|thrown|told|torn|understood|worn|woven|written)\b/gi;
 
 // English syllable estimate from vowel groups.
 const syllables = (w) => Math.max(1, (w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").match(/[aeiouy]{1,2}/g) || []).length);
 const minutes = (n, wpm) => `${Math.floor(n / wpm)}m ${Math.round(((n % wpm) / wpm) * 60)}s`;
 
-export default function Stats({ text }) {
+export default function Stats({ text, onSendToParaphrase }) {
   const list = text.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) ?? [];
   const n = list.length;
-  const rawSentences = text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const rawSentences = splitSentences(text);
   const sentences = rawSentences.length;
-  const score = n ? Math.round(206.835 - 1.015 * (n / sentences) - 84.6 * (list.reduce((sum, w) => sum + syllables(w), 0) / n)) : null;
+  const score = n && sentences ? Math.round(206.835 - 1.015 * (n / sentences) - 84.6 * (list.reduce((sum, w) => sum + syllables(w), 0) / n)) : null;
 
   const counts = {};
   const fillerCounts = {};
@@ -22,8 +31,13 @@ export default function Stats({ text }) {
   });
   const top = Object.entries(counts).filter(([, c]) => c > 1).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const fillerHits = Object.entries(fillerCounts).sort((a, b) => b[1] - a[1]);
-  const longSentences = rawSentences.filter((s) => s.split(/\s+/).length > 25);
-  const passiveMatches = text.match(PASSIVE_RE) ?? [];
+  const longSentences = rawSentences
+    .map((s) => ({ text: s, words: s.split(/\s+/).filter(Boolean).length }))
+    .filter((s) => s.words > 25);
+  const passiveMatches = (text.match(PASSIVE_RE) ?? []).filter((m) => {
+    const participle = m.trim().split(/\s+/).at(-1).toLowerCase();
+    return !ADJECTIVE_PARTICIPLES.has(participle);
+  });
 
   const rows = [
     ["Words", n], ["Characters", text.length], ["Sentences", sentences],
@@ -52,6 +66,20 @@ export default function Stats({ text }) {
           <small>{fillerHits.length ? fillerHits.map(([w, c]) => `${w} (${c})`).join(", ") : "Crisp, filler-free phrasing."}</small>
         </div>
       </div>
+
+      {longSentences.length > 0 && (
+        <ul className="coach-list">
+          {longSentences.slice(0, 3).map((s, i) => (
+            <li key={i}>
+              <small>{s.words} words</small>
+              <span>{s.text.length > 140 ? `${s.text.slice(0, 140)}…` : s.text}</span>
+              {onSendToParaphrase && (
+                <button onClick={() => onSendToParaphrase(s.text)}>Shorten in Paraphraser</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
 
       <h2>Repeated words</h2>
       <p>{top.length ? top.map(([w, c]) => `${w} (${c})`).join(", ") : "None yet."}</p>

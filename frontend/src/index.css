@@ -67,6 +67,13 @@ button { min-width: 38px; }
 .coach-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
 .coach-card { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; font-size: 0.88rem; }
 .coach-card.warn { background: var(--warn); border-color: color-mix(in srgb, var(--warn) 60%, var(--line)); }
+.coach-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.coach-list li { display: grid; gap: 6px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
+.coach-list button { justify-self: start; }
+.engine-tag { color: var(--accent); font-weight: 500; }
+.change-pill { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 99px; font-size: 0.78rem; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.history-header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.history-header p { margin: 0; }
 @media print {
   header, nav, .options, .actions, .picker, .banner, .toast, .history, .panes > section:first-child, .count { display: none !important; }
   body, main, .output { background: #fff !important; color: #111 !important; border: 0 !important; height: auto !important; overflow: visible !important; }

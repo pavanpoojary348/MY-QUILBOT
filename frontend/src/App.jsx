@@ -3,6 +3,7 @@ import Stats from "./Stats.jsx";
 import History from "./History.jsx";
 import Status from "./Status.jsx";
 import { markChanges } from "./utils/diff.js";
+import { buildRtf, wordChangePercent } from "./utils/text.js";
 
 const API = (
   import.meta.env.VITE_API_BASE_URL ||
@@ -30,7 +31,7 @@ async function post(path, body) {
     const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(", ") : data.detail;
     throw new Error(detail || `Server error (${res.status})`);
   }
-  return data;
+  return { data, engineUsed: res.headers.get("X-Rewrite-Engine") || null };
 }
 
 const MODES = ["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"];
@@ -40,14 +41,45 @@ const ENGINE_OPTIONS = [
   ["ollama", "Ollama (offline)"],
   ["openai_compat", "Cloud API (free)"],
 ];
+const ENGINE_LABELS = {
+  t5: "Local T5",
+  ollama: "Ollama",
+  openai_compat: "Cloud API",
+};
+const PREFS_KEY = "quillbot-prefs";
+function loadPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY));
+    if (!raw || typeof raw !== "object") return {};
+    return {
+      style: MODES.includes(raw.style) ? raw.style : undefined,
+      level: [1, 2, 3].includes(raw.level) ? raw.level : undefined,
+      engine: ENGINE_OPTIONS.some(([v]) => v === raw.engine) ? raw.engine : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
 // Character ranges of each sentence within the output, in order.
 function spans(text, list) {
   let from = 0;
   return list.map((s) => {
     const start = text.indexOf(s.paraphrased, from);
+    if (start === -1) return [-1, -1];
     from = start + s.paraphrased.length;
     return [start, from];
   });
+}
+
+function preserveCase(original, replacement) {
+  if (!original || !replacement) return replacement;
+  if (original.length > 1 && original === original.toUpperCase() && original !== original.toLowerCase()) {
+    return replacement.toUpperCase();
+  }
+  if (original[0] === original[0].toUpperCase() && original[0] !== original[0].toLowerCase()) {
+    return replacement[0].toUpperCase() + replacement.slice(1);
+  }
+  return replacement;
 }
 
 const words = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
@@ -73,8 +105,9 @@ export default function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [picker, setPicker] = useState(null);
-  const [style, setStyle] = useState("standard");
-  const [level, setLevel] = useState(2);
+  const [prefs] = useState(loadPrefs);
+  const [style, setStyle] = useState(prefs.style ?? "standard");
+  const [level, setLevel] = useState(prefs.level ?? 2);
   const [freeze, setFreeze] = useState([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(null); // sentence being re-phrased
@@ -82,19 +115,29 @@ export default function App() {
   const [format, setFormat] = useState("paragraph");
   const limit = mode === "summarize" || mode === "stats" ? 20000 : LIMIT;
   const [compare, setCompare] = useState(false);
-  const [engine, setEngine] = useState("auto");
+  const [engine, setEngine] = useState(prefs.engine ?? "auto");
   const [engineInfo, setEngineInfo] = useState(null);
+  const [engineUsed, setEngineUsed] = useState(null);
   const [history, setHistory] = useState(loadHistory);
   const [stack, setStack] = useState({ past: [], future: [] });
   const typedAt = useRef(0);
   const run = useRef(0); // ignores responses that arrive after the text or mode changed
   const lookup = useRef(0);
+  const pickerRef = useRef(null);
 
   useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(""), 2000);
     return () => clearTimeout(id);
   }, [toast]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ style, level, engine }));
+    } catch {
+      // Storage unavailable: preferences last for this visit only.
+    }
+  }, [style, level, engine]);
 
   useEffect(() => {
     if (!picker) return;
@@ -104,8 +147,18 @@ export default function App() {
         setPicker(null);
       }
     };
+    const onPointerDown = (e) => {
+      if (pickerRef.current?.contains(e.target)) return;
+      if (e.target instanceof Element && e.target.closest(".word")) return;
+      lookup.current++;
+      setPicker(null);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
   }, [picker]);
 
   function reset(nextInput) {
@@ -116,6 +169,7 @@ export default function App() {
     setOutput("");
     setError("");
     setPicker(null);
+    setEngineUsed(null);
     setLoading(false);
     setBusy(null);
   }
@@ -140,8 +194,10 @@ export default function App() {
   }
 
   function setSentence(i, sentence) {
+    const range = spans(output, sentences)[i];
+    if (!range || range[0] === -1) return;
     edit();
-    const [start, end] = spans(output, sentences)[i];
+    const [start, end] = range;
     setOutput(output.slice(0, start) + sentence.paraphrased + output.slice(end));
     setResult({ ...result, sentences: sentences.map((s, j) => (j === i ? sentence : s)) });
     lookup.current++;
@@ -159,8 +215,9 @@ export default function App() {
     setBusy(i);
     setError("");
     try {
-      const data = await post("/paraphrase", { text: sentences[i].original, ...options });
+      const { data, engineUsed: used } = await post("/paraphrase", { text: sentences[i].original, ...options });
       if (id !== run.current) return;
+      if (used) setEngineUsed(used);
       if (data.confident) setSentence(i, data);
       else setToast("No new rewrite passed the checks.");
     } catch (err) {
@@ -178,7 +235,7 @@ export default function App() {
     }
   }, [history]);
 
-  const snapshot = () => ({ mode, input, result, output });
+  const snapshot = () => ({ mode, input, result, output, engineUsed });
   function remember() {
     setStack((s) => ({ past: [...s.past, snapshot()].slice(-50), future: [] }));
   }
@@ -187,6 +244,7 @@ export default function App() {
     setMode(state.mode);
     setResult(state.result);
     setOutput(state.output);
+    setEngineUsed(state.engineUsed ?? state.engine ?? null);
   }
   function change(nextInput) {
     typedAt.current = 0;
@@ -229,12 +287,13 @@ export default function App() {
     try {
       const extra = mode === "summarize" ? { length: ["short", "medium", "long"][length - 1], format, engine }
         : mode === "grammar" ? { engine } : options;
-      const data = await post(path, { text, ...extra });
+      const { data, engineUsed: used } = await post(path, { text, ...extra });
       if (id !== run.current) return;
       const next = data.summary ?? data.corrected ?? data.paraphrased;
       setResult(data);
       setOutput(next);
-      setHistory((h) => [{ id: Date.now(), mode, input, result: data, output: next }, ...h].slice(0, 20));
+      setEngineUsed(used);
+      setHistory((h) => [{ id: Date.now(), mode, input, result: data, output: next, engine: used }, ...h].slice(0, 20));
     } catch (err) {
       if (id === run.current) setError(err.message);
     } finally {
@@ -272,7 +331,7 @@ export default function App() {
     const id = ++lookup.current;
     setPicker({ index, word, options: null });
     try {
-      const data = await post("/synonyms", { text: tokens.slice(start, end + 1).join(""), word, engine });
+      const { data } = await post("/synonyms", { text: tokens.slice(start, end + 1).join(""), word, engine });
       if (id === lookup.current) setPicker({ index, word, options: data.synonyms });
     } catch (err) {
       if (id === lookup.current) setPicker({ index, word, options: [], error: err.message });
@@ -281,14 +340,15 @@ export default function App() {
 
   function replace(synonym) {
     const [lead, word, tail] = parts(tokens[picker.index]);
-    const cased = word[0] === word[0].toUpperCase() ? synonym[0].toUpperCase() + synonym.slice(1) : synonym;
+    const cased = preserveCase(word, synonym);
     const next = [...tokens];
     next[picker.index] = lead + cased + tail;
     edit();
     const offset = tokens.slice(0, picker.index).join("").length;
-    const i = spans(output, sentences).findIndex(([a, b]) => offset >= a && offset < b);
+    const ranges = spans(output, sentences);
+    const i = ranges.findIndex(([a, b]) => a >= 0 && offset >= a && offset < b);
     if (i >= 0) {
-      const [a, b] = spans(output, sentences)[i];
+      const [a, b] = ranges[i];
       const updated = next.join("").slice(a, b + next[picker.index].length - tokens[picker.index].length);
       setResult({ ...result, sentences: sentences.map((s, j) => (j === i ? { ...s, paraphrased: updated } : s)) });
     }
@@ -320,18 +380,9 @@ export default function App() {
   }
 
   function download(extension) {
-    let blob;
-    if (extension === "doc") {
-      const esc = output
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/\n/g, "<br>");
-      const docHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Writing Assistant</title></head><body style="font-family:Calibri,Arial,sans-serif;line-height:1.6;">${esc}</body></html>`;
-      blob = new Blob([docHtml], { type: "application/msword;charset=utf-8" });
-    } else {
-      blob = new Blob([output], { type: "text/plain;charset=utf-8" });
-    }
+    const blob = extension === "rtf"
+      ? new Blob([buildRtf(output)], { type: "application/rtf;charset=utf-8" })
+      : new Blob([output], { type: "text/plain;charset=utf-8" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = `writing-assistant.${extension}`;
@@ -340,8 +391,9 @@ export default function App() {
   }
 
   // The sentence holding the word whose synonyms are open.
+  const pickerOffset = picker ? tokens.slice(0, picker.index).join("").length : -1;
   const active = picker && mode === "paraphrase"
-    ? spans(output, sentences).findIndex(([, end]) => tokens.slice(0, picker.index).join("").length < end)
+    ? spans(output, sentences).findIndex(([start, end]) => start >= 0 && pickerOffset >= start && pickerOffset < end)
     : -1;
 
   async function paste() {
@@ -384,7 +436,12 @@ export default function App() {
       </header>
       <nav role="tablist">
         {[["paraphrase", "Paraphraser"], ["grammar", "Grammar Checker"], ["summarize", "Summarizer"], ["stats", "Readability & Stats"]].map(([key, label]) => (
-          <button key={key} role="tab" aria-selected={mode === key} onClick={() => { remember(); setMode(key); reset(input); }}>
+          <button key={key} role="tab" aria-selected={mode === key} onClick={() => {
+            if (mode === key) return;
+            remember();
+            setMode(key);
+            reset(input);
+          }}>
             {label}
           </button>
         ))}
@@ -448,7 +505,12 @@ export default function App() {
           </div>
         </section>
 
-        {mode === "stats" ? <Stats text={input} /> : <section aria-live="polite">
+        {mode === "stats" ? <Stats text={input} onSendToParaphrase={(sentence) => {
+          remember();
+          setMode("paraphrase");
+          setStyle("shorten");
+          reset(sentence);
+        }} /> : <section aria-live="polite">
           <div className="output">
             {loading ? (
               <div aria-label="Loading">{[90, 100, 70].map((w) => <div key={w} className="skeleton" style={{ width: `${w}%` }} />)}</div>
@@ -479,9 +541,12 @@ export default function App() {
               <button aria-pressed={!compare} onClick={() => setCompare(false)}>Clean</button>
             </div>
           )}
-          <p className="count">{words(output)} words · {output.length} characters{output && " · tap a word for synonyms"}</p>
+          <p className="count">
+            {words(output)} words · {output.length} characters{output && " · tap a word for synonyms"}
+            {engineUsed && <span className="engine-tag"> · {ENGINE_LABELS[engineUsed] || engineUsed}</span>}
+          </p>
           {picker && (
-            <div className="picker">
+            <div className="picker" ref={pickerRef}>
               <strong>{picker.word}</strong>
               {picker.options === null ? <span>Finding synonyms…</span>
                 : picker.error ? <span>{picker.error}</span>
@@ -504,15 +569,22 @@ export default function App() {
             <button className="primary" onClick={copy} disabled={!output}>{toast === "Copied!" ? "Copied!" : "Copy Output"}</button>
             <button onClick={() => download("txt")} disabled={!output}>Export .txt</button>
             <button onClick={() => download("md")} disabled={!output}>Export .md</button>
-            <button onClick={() => download("doc")} disabled={!output}>Export .doc</button>
+            <button onClick={() => download("rtf")} disabled={!output} title="Opens in Word, Google Docs, and LibreOffice">Export .rtf</button>
             <button onClick={() => window.print()} disabled={!output}>Print / PDF</button>
           </div>
-          {mode === "grammar" && result && (
-            <p className={result.confident ? "muted" : "kept note"}>
-              {!result.confident ? "Large changes were made. Please review them."
-                : result.corrected === result.original ? "No changes suggested." : "Corrections applied."}
-            </p>
-          )}
+          {mode === "grammar" && result && (() => {
+            const accepted = fixes.filter((c) => c.paraphrased !== c.original).length;
+            const noteText = !result.confident
+              ? "Large changes were made. Please review them."
+              : fixes.length === 0
+                ? "No changes suggested."
+                : accepted === 0
+                  ? "All changes rejected — showing original text."
+                  : accepted < fixes.length
+                    ? `${accepted} of ${fixes.length} fixes applied.`
+                    : "Corrections applied.";
+            return <p className={result.confident ? "muted" : "kept note"}>{noteText}</p>;
+          })()}
           {mode === "summarize" && result && (
             <p className="muted">{result.original_words} words → {result.summary_words} words,{" "}
               {Math.max(0, Math.round((1 - result.summary_words / result.original_words) * 100))}% shorter</p>
@@ -545,9 +617,13 @@ export default function App() {
           <ol>
             {sentences.map((s, i) => {
               const changed = s.paraphrased !== s.original;
+              const pct = changed ? wordChangePercent(s.original, s.paraphrased) : 0;
               return (
                 <li key={i} className={s.confident ? "" : "kept"}>
-                  <small>{changed ? "Changed" : "Kept original"}</small>
+                  <small>
+                    {changed ? "Changed" : "Kept original"}
+                    {changed && <span className="change-pill">{pct}% changed</span>}
+                  </small>
                   {changed && <del>{s.original}</del>}
                   {s.alternatives?.length > 1
                     ? <button className="sentence" title="Show the next alternative" onClick={() => cycle(i)}>{s.paraphrased}</button>
@@ -565,7 +641,8 @@ export default function App() {
       )}
       <History items={history}
         onRestore={(item) => { remember(); restore(item); }}
-        onDelete={(id) => setHistory((h) => h.filter((item) => item.id !== id))} />
+        onDelete={(id) => setHistory((h) => h.filter((item) => item.id !== id))}
+        onClearAll={() => setHistory([])} />
       {toast && <div className="toast" role="status">{toast}</div>}
     </main>
   );

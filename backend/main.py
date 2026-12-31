@@ -1,10 +1,11 @@
+import importlib.util
 import logging
 import os
 import re
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from typing import Annotated, Literal, Optional
@@ -149,20 +150,37 @@ def word_overlap(a, b):
     return len(w1 & w2) / len(w1 | w2)
 
 
+_ABBR_LOWER = frozenset(a.lower().replace(".", "") for a in ABBREVIATIONS)
+_SENTENCE_END_RE = re.compile(r'[.!?]["\')\]]*$')
+
+
+def _normalize_entity_token(word):
+    # Strip apostrophe contractions ("I'm" -> "I", "Ravi's" -> "Ravi") and surrounding punctuation.
+    base = re.split(r"['’]", word, maxsplit=1)[0]
+    return re.sub(r'[^\w]', '', base)
+
+
 def introduces_new_entities(original, candidate):
     def extract_entities(text):
         words = text.split()
         proper_nouns = set()
-        for i, w in enumerate(words):
-            clean = re.sub(r'[^\w]', '', w)
-            if i > 0 and clean and clean[0].isupper():
-                proper_nouns.add(clean.lower())
+        all_words_lower = set()
+        prev_ended_sentence = True
+        for w in words:
+            clean = _normalize_entity_token(w)
+            if clean:
+                lower = clean.lower()
+                all_words_lower.add(lower)
+                if not prev_ended_sentence and clean[0].isupper():
+                    proper_nouns.add(lower)
+            is_abbr = bool(clean) and clean.lower() in _ABBR_LOWER and w.endswith(".")
+            prev_ended_sentence = bool(_SENTENCE_END_RE.search(w)) and not is_abbr
         numbers = set(re.findall(r'\d+', text))
-        return proper_nouns, numbers
+        return proper_nouns, all_words_lower, numbers
 
-    orig_nouns, orig_nums = extract_entities(original)
-    cand_nouns, cand_nums = extract_entities(candidate)
-    new_nouns = cand_nouns - orig_nouns
+    _, orig_words_lower, orig_nums = extract_entities(original)
+    cand_nouns, _, cand_nums = extract_entities(candidate)
+    new_nouns = cand_nouns - orig_words_lower
     new_nums = cand_nums - orig_nums
     return len(new_nouns) > 0 or len(new_nums) > 0
 
@@ -254,24 +272,26 @@ def keep_frozen(original, candidate, terms):
     return candidate
 
 
-def paraphrase(sentence, mode="standard", level=2, freeze_words=(), engine=None):
-    """Up to three distinct rewrites that pass every safety gate, best first."""
-    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
+def _filter_llm_alternatives(sentence, raw_alts, freeze_words=()):
+    normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
+    seen, alternatives = {normalize(sentence)}, []
+    for text in raw_alts:
+        checked = keep_frozen(sentence, text, freeze_words)
+        if checked is None or normalize(checked) in seen:
+            continue
+        if introduces_new_entities(sentence, checked):
+            continue
+        seen.add(normalize(checked))
+        alternatives.append(checked)
+        if len(alternatives) == 3:
+            break
+    return alternatives
+
+
+def _paraphrase_with_engine(sentence, chosen, mode="standard", level=2, freeze_words=()):
     if chosen in ("ollama", "openai_compat"):
         raw_alts = providers.llm_paraphrase(chosen, sentence, mode, level, freeze_words)
-        normalize = lambda t: " ".join(re.findall(r"\w+", t.lower()))
-        seen, alternatives = {normalize(sentence)}, []
-        for text in raw_alts:
-            checked = keep_frozen(sentence, text, freeze_words)
-            if checked is None or normalize(checked) in seen:
-                continue
-            if introduces_new_entities(sentence, checked):
-                continue
-            seen.add(normalize(checked))
-            alternatives.append(checked)
-            if len(alternatives) == 3:
-                break
-        return alternatives
+        return _filter_llm_alternatives(sentence, raw_alts, freeze_words)
 
     settings = mode_settings(mode, level)
     candidates = generate_candidates(
@@ -294,6 +314,12 @@ def paraphrase(sentence, mode="standard", level=2, freeze_words=(), engine=None)
     return alternatives
 
 
+def paraphrase(sentence, mode="standard", level=2, freeze_words=(), engine=None):
+    """Up to three distinct rewrites that pass every safety gate, best first."""
+    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
+    return _paraphrase_with_engine(sentence, chosen, mode, level, freeze_words)
+
+
 # ============================================================
 # GRAMMAR CORRECTION
 # ============================================================
@@ -312,20 +338,16 @@ def grammar_chunks(line):
     return chunks
 
 
-def correct_grammar(text, engine=None):
-    """
-    Corrects grammatical errors sentence by sentence (so long text is never
-    truncated), preserving line breaks. Returns (corrected, confident, changes).
-    """
+def _correct_grammar_with_engine(text, chosen):
+    """Corrects grammar sentence-by-sentence, batching LLM calls to avoid N+1 latency."""
     if not text or not text.strip():
         return "", False, []
 
     lines = [grammar_chunks(line) for line in text.strip().split("\n")]
     chunks = [c for line in lines for c in line]
-    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
 
     if chosen in ("ollama", "openai_compat"):
-        outputs = [providers.llm_grammar(chosen, c) for c in chunks]
+        outputs = providers.llm_grammar_batch(chosen, chunks)
     else:
         tokenizer, model = get_model("grammar")
         outputs = []
@@ -345,6 +367,17 @@ def correct_grammar(text, engine=None):
     remaining = iter(outputs)
     corrected = "\n".join(" ".join(next(remaining) for _ in line) for line in lines)
     return corrected, confident, changes
+
+
+def correct_grammar(text, engine=None):
+    """
+    Corrects grammatical errors sentence by sentence (so long text is never
+    truncated), preserving line breaks. Returns (corrected, confident, changes).
+    """
+    if not text or not text.strip():
+        return "", False, []
+    chosen = providers.resolve_engine(engine, MODEL_PATH.is_dir())
+    return _correct_grammar_with_engine(text, chosen)
 
 
 # ============================================================
@@ -414,6 +447,54 @@ def get_contextual_synonyms(sentence, target_word, max_results=5):
 # ROUTES
 # ============================================================
 
+def _has_module(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _ml_deps():
+    has_torch = _has_module("torch")
+    has_transformers = _has_module("transformers")
+    has_st = _has_module("sentence_transformers")
+    has_nltk = _has_module("nltk")
+    return {
+        "paraphrase": has_torch and has_transformers and has_st and MODEL_PATH.is_dir(),
+        "grammar": has_torch and has_transformers,
+        "synonyms": has_torch and has_transformers and has_nltk,
+        "summarize": has_st,
+    }
+
+
+def _build_capabilities(provider_info, ml=None):
+    if ml is None:
+        ml = _ml_deps()
+    avail = provider_info["available_engines"]
+    llm_ready = avail["openai_compat"]["ready"] or avail["ollama"]["ready"]
+    return {
+        "paraphrase": llm_ready or ml["paraphrase"],
+        "grammar": llm_ready or ml["grammar"],
+        "synonyms": llm_ready or ml["synonyms"],
+        "summarize": llm_ready or ml["summarize"],
+        "ai_detection": False,
+        "engines": provider_info,
+    }
+
+
+def _run_with_engine(requested, fn, feature="paraphrase"):
+    ml = _ml_deps()
+    chain = providers.fallback_chain(requested, ml.get(feature, ml["paraphrase"]))
+    for idx, chosen in enumerate(chain):
+        try:
+            return chosen, fn(chosen)
+        except (providers.ProviderError, ModelUnavailable) as exc:
+            if idx < len(chain) - 1:
+                logger.warning("Engine %s failed (%s); falling back to %s", chosen, exc, chain[idx + 1])
+                continue
+            raise
+
+
 @app.get("/")
 def root():
     return {"status": "AI Writing Assistant backend is running"}
@@ -421,25 +502,19 @@ def root():
 
 @app.get("/capabilities")
 def capabilities():
-    p = providers.provider_status(MODEL_PATH.is_dir())
-    any_paraphrase = any(info["ready"] for info in p["available_engines"].values())
-    return {
-        "paraphrase": any_paraphrase,
-        "grammar": True,
-        "synonyms": True,
-        "summarize": True,
-        "ai_detection": False,
-        "engines": p,
-    }
+    ml = _ml_deps()
+    p = providers.provider_status(ml["paraphrase"])
+    return _build_capabilities(p, ml)
 
 
 @app.get("/health")
 def health():
     """Reports load state without triggering any model load."""
-    p = providers.provider_status(MODEL_PATH.is_dir())
+    ml = _ml_deps()
+    p = providers.provider_status(ml["paraphrase"])
     return {
         "status": "ok",
-        "capabilities": capabilities(),
+        "capabilities": _build_capabilities(p, ml),
         "paraphraser_weights_found": MODEL_PATH.is_dir(),
         "engines": p,
         "models": {n: {"loaded": n in _models, "error": _errors.get(n)} for n in LOADERS},
@@ -474,10 +549,14 @@ class SentenceResult(BaseModel):
     alternatives: list[str] = []
 
 
-def rewrite(sentence, request):
-    alternatives = paraphrase(sentence, request.mode, request.synonyms_level, request.freeze_words, request.engine)
+def _to_sentence_result(sentence, alternatives):
     return SentenceResult(original=sentence, paraphrased=alternatives[0] if alternatives else sentence,
                           confident=bool(alternatives), alternatives=alternatives)
+
+
+def rewrite(sentence, request):
+    alternatives = paraphrase(sentence, request.mode, request.synonyms_level, request.freeze_words, request.engine)
+    return _to_sentence_result(sentence, alternatives)
 
 
 class ParaphraseRequest(ParaphraseOptions):
@@ -485,8 +564,16 @@ class ParaphraseRequest(ParaphraseOptions):
 
 
 @app.post("/paraphrase", response_model=SentenceResult)
-def paraphrase_endpoint(request: ParaphraseRequest):
-    return rewrite(request.text, request)
+def paraphrase_endpoint(request: ParaphraseRequest, response: Response):
+    used, result = _run_with_engine(
+        request.engine,
+        lambda chosen: _to_sentence_result(
+            request.text,
+            _paraphrase_with_engine(request.text, chosen, request.mode, request.synonyms_level, request.freeze_words),
+        ),
+    )
+    response.headers["X-Rewrite-Engine"] = used
+    return result
 
 
 # --- Full paragraph ---
@@ -502,18 +589,35 @@ class ParagraphResponse(BaseModel):
 
 
 @app.post("/paraphrase-paragraph", response_model=ParagraphResponse)
-def paraphrase_paragraph_endpoint(request: ParagraphRequest):
-    results, output_lines = [], []
-    for line in request.text.strip().split("\n"):
-        outputs = []
-        for sentence in split_sentences(line):
-            results.append(rewrite(sentence, request))
-            outputs.append(results[-1].paraphrased)
-        output_lines.append(" ".join(outputs))
-    full_output = "\n".join(output_lines)
+def paraphrase_paragraph_endpoint(request: ParagraphRequest, response: Response):
+    line_sentences = [split_sentences(line) for line in request.text.strip().split("\n")]
+    flat = [s for line in line_sentences for s in line]
+
+    def run_paragraph(chosen):
+        if chosen in ("ollama", "openai_compat"):
+            raw_batch = providers.llm_paraphrase_batch(
+                chosen, flat, request.mode, request.synonyms_level, request.freeze_words
+            )
+            return [
+                _to_sentence_result(s, _filter_llm_alternatives(s, alts, request.freeze_words))
+                for s, alts in zip(flat, raw_batch)
+            ]
+        return [
+            _to_sentence_result(
+                s,
+                _paraphrase_with_engine(s, chosen, request.mode, request.synonyms_level, request.freeze_words),
+            )
+            for s in flat
+        ]
+
+    used, results = _run_with_engine(request.engine, run_paragraph)
+    response.headers["X-Rewrite-Engine"] = used
+
+    it = iter(results)
+    output_lines = [" ".join(next(it).paraphrased for _ in line) for line in line_sentences]
     return ParagraphResponse(
         original=request.text,
-        paraphrased=full_output,
+        paraphrased="\n".join(output_lines),
         sentences=results,
     )
 
@@ -531,12 +635,17 @@ class SynonymResponse(BaseModel):
 
 
 @app.post("/synonyms", response_model=SynonymResponse)
-def synonyms_endpoint(request: SynonymRequest):
-    chosen = providers.resolve_engine(request.engine, MODEL_PATH.is_dir())
-    if chosen in ("ollama", "openai_compat"):
-        syns = providers.llm_synonyms(chosen, request.text, request.word)
-    else:
-        syns = get_contextual_synonyms(request.text, request.word)
+def synonyms_endpoint(request: SynonymRequest, response: Response):
+    used, syns = _run_with_engine(
+        request.engine,
+        lambda chosen: (
+            providers.llm_synonyms(chosen, request.text, request.word)
+            if chosen in ("ollama", "openai_compat")
+            else get_contextual_synonyms(request.text, request.word)
+        ),
+        feature="synonyms",
+    )
+    response.headers["X-Rewrite-Engine"] = used
     return SynonymResponse(word=request.word, synonyms=syns)
 # ============================================================
 # GRAMMAR CORRECTION ENDPOINT
@@ -554,12 +663,13 @@ class GrammarResponse(BaseModel):
 
 
 @app.post("/grammar", response_model=GrammarResponse)
-def grammar_endpoint(request: GrammarRequest):
-
-    corrected, confident, changes = correct_grammar(
-        request.text, request.engine
+def grammar_endpoint(request: GrammarRequest, response: Response):
+    used, (corrected, confident, changes) = _run_with_engine(
+        request.engine,
+        lambda chosen: _correct_grammar_with_engine(request.text, chosen),
+        feature="grammar",
     )
-
+    response.headers["X-Rewrite-Engine"] = used
     return GrammarResponse(
         original=request.text,
         corrected=corrected,
@@ -607,22 +717,33 @@ class SummarizeRequest(TextRequest):
 
 
 @app.post("/summarize")
-def summarize_endpoint(request: SummarizeRequest):
-    chosen = providers.resolve_engine(request.engine, MODEL_PATH.is_dir())
-    if chosen in ("ollama", "openai_compat"):
-        summary = providers.llm_summarize(chosen, request.text, request.length, request.format)
+def summarize_endpoint(request: SummarizeRequest, response: Response):
+    def run_summary(chosen):
+        if chosen in ("ollama", "openai_compat"):
+            summary = providers.llm_summarize(chosen, request.text, request.length, request.format)
+            return {
+                "summary": summary,
+                "original_words": len(request.text.split()),
+                "summary_words": len(summary.replace("•", "").split()),
+                "mode": "abstractive",
+            }
+        sentences = [s for line in request.text.split("\n") for s in split_sentences(line, require_capital=False)]
+        if not sentences:
+            return {
+                "summary": "",
+                "original_words": len(request.text.split()),
+                "summary_words": 0,
+                "mode": "extractive",
+            }
+        picked = key_sentences(sentences, {"short": 0.2, "medium": 0.4, "long": 0.6}[request.length])
+        summary = "\n".join(f"• {s}" for s in picked) if request.format == "bullets" else " ".join(picked)
         return {
             "summary": summary,
             "original_words": len(request.text.split()),
-            "summary_words": len(summary.replace("•", "").split()),
-            "mode": "abstractive",
+            "summary_words": sum(len(s.split()) for s in picked),
+            "mode": "extractive",
         }
-    sentences = [s for line in request.text.split("\n") for s in split_sentences(line, require_capital=False)]
-    picked = key_sentences(sentences, {"short": 0.2, "medium": 0.4, "long": 0.6}[request.length])
-    summary = "\n".join(f"• {s}" for s in picked) if request.format == "bullets" else " ".join(picked)
-    return {
-        "summary": summary,
-        "original_words": len(request.text.split()),
-        "summary_words": sum(len(s.split()) for s in picked),
-        "mode": "extractive",
-    }
+
+    used, body = _run_with_engine(request.engine, run_summary, feature="summarize")
+    response.headers["X-Rewrite-Engine"] = used
+    return body

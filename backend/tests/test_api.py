@@ -64,6 +64,12 @@ def test_introduces_new_entities():
     assert main.introduces_new_entities("we met", "we met Ravi")
     assert main.introduces_new_entities("we met", "we met 2 times")
     assert not main.introduces_new_entities("we met Ravi", "Ravi and we met Ravi")
+    assert not main.introduces_new_entities("I am very happy today.", "Today, I feel glad.")
+    assert not main.introduces_new_entities("I'm happy today.", "Today, I'm glad.")
+    assert not main.introduces_new_entities("Ravi met us.", "We met Ravi.")
+    assert main.introduces_new_entities("We are happy.", "Today, I am glad.")
+    assert not main.introduces_new_entities("It works.", "It works. Please check it.")
+    assert main.introduces_new_entities("Dr. Rao came.", "Dr. Rao met Ravi.")
 
 
 def test_pick_best():
@@ -172,3 +178,77 @@ def test_grammar_changes_and_capabilities():
     changes = client.post("/grammar", json={"text": "One here.\n\nTwo here."}).json()["changes"]
     assert [c["line"] for c in changes] == [0, 2] and not changes[0]["changed"]
     assert client.get("/health").json()["capabilities"]["ai_detection"] is False
+
+
+def test_x_rewrite_engine_header_set():
+    r1 = client.post("/paraphrase", json={"text": "The cat sat on the mat."})
+    assert r1.headers.get("X-Rewrite-Engine") == "t5"
+    r2 = client.post("/paraphrase-paragraph", json={"text": "The cat sat.\nThe dog ran."})
+    assert r2.headers.get("X-Rewrite-Engine") == "t5"
+    r3 = client.post("/grammar", json={"text": "One here."})
+    assert r3.headers.get("X-Rewrite-Engine") == "t5"
+    r4 = client.post("/synonyms", json={"text": "I am happy.", "word": "happy"})
+    assert r4.headers.get("X-Rewrite-Engine") == "t5"
+    r5 = client.post("/summarize", json={"text": "Only one."})
+    assert r5.headers.get("X-Rewrite-Engine") == "t5"
+
+
+def test_capabilities_reflects_ml_deps_and_engines(monkeypatch):
+    monkeypatch.setattr(main, "_ml_deps", lambda: {
+        "paraphrase": False, "grammar": False, "synonyms": False, "summarize": False
+    })
+    monkeypatch.setattr(main.providers, "provider_status", lambda t5_ok: {
+        "default_engine": "auto",
+        "active_engine": "t5",
+        "available_engines": {
+            "t5": {"ready": False, "label": "Local T5 (offline)", "model": "paraphraser-v6"},
+            "ollama": {"ready": False, "label": "Ollama (offline LLM)", "model": "qwen2.5:3b"},
+            "openai_compat": {"ready": False, "label": "Cloud API (free tier)", "model": None},
+        },
+    })
+    caps = client.get("/capabilities").json()
+    assert caps["paraphrase"] is False
+    assert caps["grammar"] is False
+    assert caps["synonyms"] is False
+    assert caps["summarize"] is False
+
+
+def test_paraphrase_paragraph_batches_llm_calls(monkeypatch):
+    calls = []
+
+    def fake_batch(engine, sentences, mode, level, freeze_words):
+        calls.append((engine, sentences))
+        return [["Today, I feel glad."], ["We celebrated the result."]]
+
+    monkeypatch.setattr(main.providers, "fallback_chain", lambda req, t5_ok: ["openai_compat"])
+    monkeypatch.setattr(main.providers, "llm_paraphrase_batch", fake_batch)
+    res = client.post("/paraphrase-paragraph", json={"text": "I am happy today. We liked the result."})
+    assert res.status_code == 200
+    assert res.headers.get("X-Rewrite-Engine") == "openai_compat"
+    assert len(calls) == 1 and len(calls[0][1]) == 2
+    assert res.json()["sentences"][0]["paraphrased"] == "Today, I feel glad."
+
+
+def test_grammar_batches_llm_calls(monkeypatch):
+    calls = []
+
+    def fake_batch(engine, chunks):
+        calls.append((engine, chunks))
+        return ["She goes to school.", "He does not like it."]
+
+    monkeypatch.setattr(main.providers, "fallback_chain", lambda req, t5_ok: ["openai_compat"])
+    monkeypatch.setattr(main.providers, "llm_grammar_batch", fake_batch)
+    res = client.post("/grammar", json={"text": "She go to school. He dont likes it."})
+    assert res.status_code == 200
+    assert res.headers.get("X-Rewrite-Engine") == "openai_compat"
+    assert len(calls) == 1 and len(calls[0][1]) == 2
+
+
+def test_auto_mode_falls_back_when_cloud_fails(monkeypatch):
+    monkeypatch.setattr(main.providers, "fallback_chain", lambda req, t5_ok: ["openai_compat", "t5"])
+    monkeypatch.setattr(main.providers, "llm_paraphrase",
+                        lambda *a, **k: (_ for _ in ()).throw(main.providers.ProviderError("down")))
+    res = client.post("/paraphrase", json={"text": "The cat sat on the mat."})
+    assert res.status_code == 200
+    assert res.headers.get("X-Rewrite-Engine") == "t5"
+    assert res.json()["confident"] is True
