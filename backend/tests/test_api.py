@@ -349,3 +349,9 @@ def test_nli_contradiction_gate_filters_flips(monkeypatch):
     monkeypatch.setattr(main, "get_model", broken_get)
     raw = ["One option.", "Two option."]
     assert main.filter_contradictions("Source.", raw) == raw
+
+
+def test_clean_generated_text_strips_broken_brackets():
+    assert main._clean_generated_text("MS Dhoni (]) is an Indian cricketer .") == "MS Dhoni is an Indian cricketer."
+    assert main._clean_generated_text("He played ( ) well [] today , right ?") == "He played well today, right?"
+    assert main._clean_generated_text("MS Dhoni (born 1981) led India.") == "MS Dhoni (born 1981) led India."

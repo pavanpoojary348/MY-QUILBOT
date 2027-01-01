@@ -79,7 +79,17 @@ def provider_error_handler(request, exc):
     return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
+def get_device():
+    """Prefer CUDA when available (e.g. local RTX GPU), else CPU."""
+    try:
+        import torch
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"
+
+
 def _load_t5(path):
+    import torch
     from transformers import T5ForConditionalGeneration, T5Tokenizer
     p = Path(path)
     try:
@@ -94,7 +104,10 @@ def _load_t5(path):
                 if src.is_file():
                     shutil.copy2(src, Path(tmp) / name)
             tokenizer = T5Tokenizer.from_pretrained(tmp)
-    return tokenizer, T5ForConditionalGeneration.from_pretrained(path).eval()
+    device = get_device()
+    dtype = torch.bfloat16 if device == "cuda" and torch.cuda.is_bf16_supported() else None
+    model = T5ForConditionalGeneration.from_pretrained(path, dtype=dtype).eval().to(device)
+    return tokenizer, model
 
 
 def _load_paraphraser():
@@ -107,17 +120,17 @@ def _load_paraphraser():
 
 def _load_embedder():
     from sentence_transformers import SentenceTransformer
-    return SentenceTransformer("all-MiniLM-L6-v2")
+    return SentenceTransformer("all-MiniLM-L6-v2", device=get_device())
 
 
 def _load_fill_mask():
     from transformers import pipeline
-    return pipeline("fill-mask", model="bert-base-uncased")
+    return pipeline("fill-mask", model="bert-base-uncased", device=0 if get_device() == "cuda" else -1)
 
 
 def _load_nli():
     from sentence_transformers import CrossEncoder
-    return CrossEncoder(NLI_MODEL_PATH)
+    return CrossEncoder(NLI_MODEL_PATH, device=get_device())
 
 
 LOADERS = {
@@ -317,13 +330,35 @@ def paraphraser_version():
     return 7 if paraphraser_mode_prefixes() else 6
 
 
+def _move_inputs(inputs, model):
+    device = getattr(model, "device", None)
+    if device is not None and hasattr(inputs, "to"):
+        return inputs.to(device)
+    return inputs
+
+
+def _clean_generated_text(text):
+    """Strip stray empty/broken bracket artifacts (e.g. '(])', '()') and fix spacing."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\(\s*[\[\]]+\s*\)|\[\s*[\(\)]+\s*\]|\(\s*\)|\[\s*\]", "", s)
+    s = re.sub(r"\s+([.,!?;:])", r"\1", s)
+    s = re.sub(r"\s{2,}", " ", s)
+    return s.strip()
+
+
 def generate_candidates(sentence, num_candidates=8, temperature=0.85, top_p=0.88, mode="standard"):
     tokenizer, model = get_model("paraphraser")
     prefix = MODE_PREFIXES.get(mode, "paraphrase: ") if paraphraser_mode_prefixes() else "paraphrase: "
     inputs = tokenizer(prefix + sentence, return_tensors="pt")
+    in_len = inputs.input_ids.shape[-1]
     # Too long for the model: keep the original instead of silently cutting it.
-    if inputs.input_ids.shape[-1] > MAX_PARAPHRASE_TOKENS:
+    if in_len > MAX_PARAPHRASE_TOKENS:
         return []
+    inputs = _move_inputs(inputs, model)
+    # Bound generation length to the sentence size for faster decoding.
+    max_len = min(MAX_PARAPHRASE_TOKENS, max(32, int(in_len * 2.2) + 8))
 
     # Hybrid decoding: include 2 clean beam-search candidates alongside moderate sampling
     # so small T5 models stop collapsing into chaotic high-temperature hallucinations.
@@ -333,17 +368,20 @@ def generate_candidates(sentence, num_candidates=8, temperature=0.85, top_p=0.88
     with inference_mode():
         if beam_count:
             beam_ids = model.generate(
-                **inputs, max_length=MAX_PARAPHRASE_TOKENS,
+                **inputs, max_length=max_len,
                 num_beams=max(4, beam_count), num_return_sequences=beam_count,
             )
-            texts.extend(tokenizer.batch_decode(beam_ids, skip_special_tokens=True))
+            texts.extend(_clean_generated_text(t) for t in tokenizer.batch_decode(beam_ids, skip_special_tokens=True))
         if sample_count:
             sample_ids = model.generate(
-                **inputs, max_length=MAX_PARAPHRASE_TOKENS,
+                **inputs, max_length=max_len,
                 do_sample=True, top_p=top_p, temperature=temperature,
                 num_return_sequences=sample_count,
             )
-            texts.extend(tokenizer.batch_decode(sample_ids, skip_special_tokens=True))
+            texts.extend(_clean_generated_text(t) for t in tokenizer.batch_decode(sample_ids, skip_special_tokens=True))
+    texts = [t for t in texts if t]
+    if not texts:
+        return []
     similarities = semantic_similarities(sentence, texts)
     return [(t, word_overlap(sentence, t), sim) for t, sim in zip(texts, similarities)]
 
@@ -516,6 +554,7 @@ def _correct_grammar_with_engine(text, chosen):
                 ["grammar: " + c for c in chunks[i:i + GRAMMAR_BATCH_SIZE]],
                 return_tensors="pt", padding=True, truncation=True, max_length=512,
             )
+            inputs = _move_inputs(inputs, model)
             with inference_mode():
                 output_ids = model.generate(**inputs, max_length=512, num_beams=5)
             outputs += tokenizer.batch_decode(output_ids, skip_special_tokens=True)
@@ -728,6 +767,7 @@ def _maybe_polish_grammar(sentence, alternatives, chosen, enabled, dedupe=True):
                 ["grammar: " + a for a in alternatives],
                 return_tensors="pt", padding=True, truncation=True, max_length=512,
             )
+            inputs = _move_inputs(inputs, model)
             with inference_mode():
                 output_ids = model.generate(**inputs, max_length=512, num_beams=4)
             cleaned = tokenizer.batch_decode(output_ids, skip_special_tokens=True)
