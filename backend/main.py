@@ -115,11 +115,26 @@ def _load_t5(path, use_gpu=True):
     return tokenizer, model
 
 
+def _hf_model_repo():
+    return (os.getenv("HF_MODEL_REPO") or "").strip()
+
+
+def _download_hf_model(repo_id):
+    """Download model weights from a public Hugging Face repo into cache (lazy import)."""
+    from huggingface_hub import snapshot_download
+    return Path(snapshot_download(repo_id=repo_id))
+
+
 def _load_paraphraser():
+    global MODEL_PATH
     if not MODEL_PATH.is_dir():
-        raise FileNotFoundError(
-            f"weights not found at {MODEL_PATH}. Place paraphraser-v6 there or set PARAPHRASER_MODEL_PATH."
-        )
+        repo_id = _hf_model_repo()
+        if not repo_id:
+            raise FileNotFoundError(
+                f"weights not found at {MODEL_PATH}. Place paraphraser-v8/v6 there, "
+                "set PARAPHRASER_MODEL_PATH, or set HF_MODEL_REPO."
+            )
+        MODEL_PATH = _download_hf_model(repo_id)
     return _load_t5(str(MODEL_PATH), use_gpu=True)
 
 
@@ -660,8 +675,9 @@ def _ml_deps():
     has_transformers = _has_module("transformers")
     has_st = _has_module("sentence_transformers")
     has_nltk = _has_module("nltk")
+    weights_available = MODEL_PATH.is_dir() or bool(_hf_model_repo())
     return {
-        "paraphrase": has_torch and has_transformers and has_st and MODEL_PATH.is_dir(),
+        "paraphrase": has_torch and has_transformers and has_st and weights_available,
         "grammar": has_torch and has_transformers,
         "synonyms": has_torch and has_transformers and has_nltk,
         "summarize": has_st,
@@ -719,7 +735,7 @@ def health():
     return {
         "status": "ok",
         "capabilities": _build_capabilities(p, ml),
-        "paraphraser_weights_found": MODEL_PATH.is_dir(),
+        "paraphraser_weights_found": MODEL_PATH.is_dir() or bool(_hf_model_repo()),
         "paraphraser_mode_prefixes": paraphraser_mode_prefixes(),
         "paraphraser_version": paraphraser_version(),
         "engines": p,

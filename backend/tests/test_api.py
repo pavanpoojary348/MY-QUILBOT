@@ -355,3 +355,15 @@ def test_clean_generated_text_strips_broken_brackets():
     assert main._clean_generated_text("MS Dhoni (]) is an Indian cricketer .") == "MS Dhoni is an Indian cricketer."
     assert main._clean_generated_text("He played ( ) well [] today , right ?") == "He played well today, right?"
     assert main._clean_generated_text("MS Dhoni (born 1981) led India.") == "MS Dhoni (born 1981) led India."
+
+
+def test_load_paraphraser_uses_hf_model_repo_when_local_missing(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    monkeypatch.setattr(main, "MODEL_PATH", tmp_path / "missing")
+    monkeypatch.setenv("HF_MODEL_REPO", "pavanpoojary348/my-quilbot-paraphraser-v8")
+    downloaded = tmp_path / "hf-cache"
+    downloaded.mkdir()
+    monkeypatch.setattr(main, "_download_hf_model", lambda repo: downloaded)
+    monkeypatch.setattr(main, "_load_t5", lambda path, use_gpu=True: ("tok", path))
+    assert main._load_paraphraser() == ("tok", str(downloaded))
+    assert main.MODEL_PATH == downloaded
