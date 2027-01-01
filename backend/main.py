@@ -27,14 +27,15 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def resolve_model_path():
-    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/), else v7 if present, else v6."""
+    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/), else v8 -> v7 -> v6."""
     configured = os.getenv("PARAPHRASER_MODEL_PATH")
     if configured:
         path = Path(configured).expanduser()
         return (path if path.is_absolute() else BASE_DIR / path).resolve()
-    v7 = (BASE_DIR / "../models/paraphraser-v7").resolve()
-    if v7.is_dir():
-        return v7
+    for folder in ("../models/paraphraser-v8", "../models/paraphraser-v7"):
+        candidate = (BASE_DIR / folder).resolve()
+        if candidate.is_dir():
+            return candidate
     return (BASE_DIR / "../models/paraphraser-v6").resolve()
 
 
@@ -274,31 +275,46 @@ MODE_PREFIXES = {
     "expand": "expand: ",
     "shorten": "shorten: ",
 }
-_meta_cache = {"key": None, "mode_prefixes": False}
+_meta_cache = {"key": None, "mode_prefixes": False, "version": None}
+
+
+def _paraphraser_meta():
+    """Read my_quilbot_meta.json cached by path+mtime."""
+    meta_path = MODEL_PATH / PARAPHRASER_META_FILE
+    try:
+        mtime = meta_path.stat().st_mtime
+    except OSError:
+        return False, None
+    key = (str(meta_path), mtime)
+    if _meta_cache["key"] != key:
+        enabled, version = False, None
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                enabled = bool(data.get("mode_prefixes"))
+                version = data.get("version")
+        except Exception:
+            enabled, version = False, None
+        _meta_cache.update({"key": key, "mode_prefixes": enabled, "version": version})
+    return bool(_meta_cache["mode_prefixes"]), _meta_cache["version"]
 
 
 def paraphraser_mode_prefixes():
-    """True when PARAPHRASER_MODE_PREFIXES=1 or model dir has v7 metadata."""
+    """True when PARAPHRASER_MODE_PREFIXES=1 or model dir has multi-mode metadata."""
     override = (os.getenv("PARAPHRASER_MODE_PREFIXES") or "").strip().lower()
     if override in ("1", "true", "yes"):
         return True
     if override in ("0", "false", "no"):
         return False
-    meta_path = MODEL_PATH / PARAPHRASER_META_FILE
-    try:
-        mtime = meta_path.stat().st_mtime
-    except OSError:
-        return False
-    key = (str(meta_path), mtime)
-    if _meta_cache["key"] != key:
-        enabled = False
-        try:
-            data = json.loads(meta_path.read_text(encoding="utf-8"))
-            enabled = bool(isinstance(data, dict) and data.get("mode_prefixes"))
-        except Exception:
-            enabled = False
-        _meta_cache.update({"key": key, "mode_prefixes": enabled})
-    return bool(_meta_cache["mode_prefixes"])
+    enabled, _ = _paraphraser_meta()
+    return enabled
+
+
+def paraphraser_version():
+    _, version = _paraphraser_meta()
+    if isinstance(version, int):
+        return version
+    return 7 if paraphraser_mode_prefixes() else 6
 
 
 def generate_candidates(sentence, num_candidates=8, temperature=0.85, top_p=0.88, mode="standard"):
@@ -617,6 +633,7 @@ def _build_capabilities(provider_info, ml=None):
     avail = provider_info["available_engines"]
     if "t5" in avail:
         avail["t5"]["mode_prefixes"] = paraphraser_mode_prefixes()
+        avail["t5"]["version"] = paraphraser_version()
     llm_ready = avail["openai_compat"]["ready"] or avail["ollama"]["ready"]
     return {
         "paraphrase": llm_ready or ml["paraphrase"],
@@ -663,6 +680,7 @@ def health():
         "capabilities": _build_capabilities(p, ml),
         "paraphraser_weights_found": MODEL_PATH.is_dir(),
         "paraphraser_mode_prefixes": paraphraser_mode_prefixes(),
+        "paraphraser_version": paraphraser_version(),
         "engines": p,
         "models": {n: {"loaded": n in _models, "error": _errors.get(n)} for n in LOADERS},
     }

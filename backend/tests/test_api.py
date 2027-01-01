@@ -267,7 +267,7 @@ def test_paraphraser_mode_prefixes_autodetect(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "get_model", lambda name: (CaptureTokenizer(), FakeModel()))
     monkeypatch.setattr(main, "MODEL_PATH", tmp_path)
     monkeypatch.delenv("PARAPHRASER_MODE_PREFIXES", raising=False)
-    monkeypatch.setattr(main, "_meta_cache", {"key": None, "mode_prefixes": False})
+    monkeypatch.setattr(main, "_meta_cache", {"key": None, "mode_prefixes": False, "version": None})
 
     # Legacy v6 (no metadata file): always uses "paraphrase: "
     main.generate_candidates("The cat sat.", mode="formal")

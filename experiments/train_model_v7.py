@@ -39,6 +39,9 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--warmup-ratio", type=float, default=0.06)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--version", type=int, default=7)
+    parser.add_argument("--optim", type=str, default="adamw_torch", help="Optimizer (use adafactor to fit flan-t5-base in 4 GB VRAM).")
+    parser.add_argument("--grad-checkpointing", action="store_true", help="Save VRAM when fine-tuning flan-t5-base on 4 GB GPUs.")
     parser.add_argument("--fp16", action="store_true", help="Force fp16 on non-bf16 GPUs (T5 can produce NaN loss in fp16).")
     args = parser.parse_args()
 
@@ -56,6 +59,9 @@ def main() -> None:
     dataset = load_from_disk(args.data_dir)
     tokenizer = T5Tokenizer.from_pretrained(args.base_model)
     model = T5ForConditionalGeneration.from_pretrained(args.base_model)
+    if args.grad_checkpointing:
+        model.config.use_cache = False
+        model.gradient_checkpointing_enable()
 
     def preprocess(examples):
         inputs = [format_prefixed_input(m, s) for m, s in zip(examples["mode"], examples["source"])]
@@ -86,6 +92,7 @@ def main() -> None:
         learning_rate=args.lr,
         weight_decay=args.weight_decay,
         warmup_ratio=args.warmup_ratio,
+        optim=args.optim,
         eval_strategy="epoch",
         save_strategy="epoch",
         load_best_model_at_end=True,
@@ -115,7 +122,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(out_dir))
     tokenizer.save_pretrained(str(out_dir))
-    meta_path = write_model_meta(out_dir, base_model=args.base_model, version=7)
+    meta_path = write_model_meta(out_dir, base_model=args.base_model, version=args.version)
 
     print(f"\nSaved model + tokenizer to {out_dir}")
     print(f"Wrote mode-prefix metadata to {meta_path}")
