@@ -352,7 +352,34 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .status-pill.is-offline .status-dot { background: var(--bad); }
+.status-pill.is-loading-pill .status-dot {
+  background: var(--brand-secondary);
+  animation: live-pulse 1.2s infinite;
+}
 .status-refresh { opacity: 0.65; }
+
+.model-progress-track {
+  width: 100%;
+  max-width: 340px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.model-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent), var(--brand-secondary));
+  transition: width 0.25s ease;
+}
+
+.browser-note {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  max-width: 360px;
+}
 
 /* --- Tool Tabs --- */
 .tool-tabs {

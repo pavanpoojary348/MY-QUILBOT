@@ -24,11 +24,17 @@ import {
 } from "./components/Icons.jsx";
 import { markChanges } from "./utils/diff.js";
 import { buildRtf, wordChangePercent } from "./utils/text.js";
+import {
+  browserPost,
+  getBrowserModelState,
+  subscribeBrowserModel,
+} from "./engine/browserClient.js";
 
-const API = (
-  import.meta.env.VITE_API_BASE_URL ||
-  (import.meta.env.PROD ? "/api" : "http://127.0.0.1:8000")
-).replace(/\/$/, "");
+const RAW_API = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/$/, "");
+const FORCE_MODE = (import.meta.env.VITE_ENGINE_MODE || "").trim().toLowerCase();
+const USE_BROWSER =
+  FORCE_MODE === "browser" || (!RAW_API && !import.meta.env.DEV && FORCE_MODE !== "backend");
+const API = RAW_API || (import.meta.env.PROD ? "/api" : "http://127.0.0.1:8000");
 const LIMIT = 5000;
 const SAMPLES = {
   paraphrase: "The team finished the project ahead of schedule. Everyone was happy with the final results.",
@@ -43,6 +49,7 @@ const STARTERS = [
 ];
 
 async function post(path, body) {
+  if (USE_BROWSER) return browserPost(path, body);
   let res;
   try {
     res = await fetch(API + path, {
@@ -154,10 +161,16 @@ export default function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState(loadHistory);
   const [stack, setStack] = useState({ past: [], future: [] });
+  const [modelState, setModelState] = useState(getBrowserModelState);
   const typedAt = useRef(0);
   const run = useRef(0);
   const lookup = useRef(0);
   const pickerRef = useRef(null);
+
+  useEffect(() => {
+    if (!USE_BROWSER) return undefined;
+    return subscribeBrowserModel(setModelState);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -266,7 +279,11 @@ export default function App() {
     setBusy(i);
     setError("");
     try {
-      const data = await post("/paraphrase", { text: sentences[i].original, ...options });
+      const data = await post("/paraphrase", {
+        text: sentences[i].original,
+        ...options,
+        ...(USE_BROWSER ? { forceSample: true } : {}),
+      });
       if (id !== run.current) return;
       if (data.confident) setSentence(i, data);
       else setToast("No new rewrite passed the checks.");
@@ -504,7 +521,7 @@ export default function App() {
             >
               History <span className="count-pill">{history.length}</span>
             </button>
-            <Status api={API} />
+            <Status api={API} browserMode={USE_BROWSER} />
             <button
               className="icon-btn theme-btn"
               onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -673,7 +690,27 @@ export default function App() {
                 <div className="output">
                   {loading ? (
                     <div className="loading-state" aria-label="Loading">
-                      <div className="loading-badge"><SparkleIcon width={14} height={14} /> Crafting your rewrite…</div>
+                      <div className="loading-badge">
+                        <SparkleIcon width={14} height={14} />{" "}
+                        {USE_BROWSER && modelState.phase === "loading"
+                          ? `Downloading OpenQuil v8 (${modelState.progress}%)…`
+                          : USE_BROWSER && modelState.file
+                            ? `Rewriting (${modelState.file})…`
+                            : "Crafting your rewrite…"}
+                      </div>
+                      {USE_BROWSER && modelState.phase === "loading" && (
+                        <>
+                          <div className="model-progress-track" aria-hidden="true">
+                            <div
+                              className="model-progress-fill"
+                              style={{ width: `${Math.max(4, modelState.progress)}%` }}
+                            />
+                          </div>
+                          <small className="muted">
+                            First-time download only ({modelState.file || "model weights"}). Saved in your browser cache for future visits.
+                          </small>
+                        </>
+                      )}
                       {[92, 100, 76, 54].map((w, i) => (
                         <div key={w} className="skeleton" style={{ width: `${w}%`, animationDelay: `${i * 0.1}s` }} />
                       ))}
@@ -690,6 +727,11 @@ export default function App() {
                           </button>
                         ))}
                       </div>
+                      {USE_BROWSER && modelState.phase !== "ready" && (
+                        <small className="browser-note">
+                          Runs 100% privately in your browser via OpenQuil v8 (downloads once, then cached).
+                        </small>
+                      )}
                     </div>
                   ) : (
                     <div className="output-text">

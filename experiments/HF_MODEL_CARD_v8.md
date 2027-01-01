@@ -11,7 +11,7 @@ tags:
   - writing-assistant
 ---
 
-# MY-QUILBOT `paraphraser-v8`
+# OpenQuil `paraphraser-v8`
 
 A custom multi-mode encoder-decoder Transformer fine-tuned from `google/flan-t5-base` (248M) on **100% human-written public datasets** — zero LLM/ChatGPT synthetic pairs at training or runtime.
 
