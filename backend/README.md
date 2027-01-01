@@ -1,5 +1,5 @@
 ---
-title: MY-QUILBOT Backend
+title: OpenQuil Backend
 emoji: ✍️
 colorFrom: green
 colorTo: gray

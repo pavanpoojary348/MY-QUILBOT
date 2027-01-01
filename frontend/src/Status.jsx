@@ -1,36 +1,48 @@
 import { useCallback, useEffect, useState } from "react";
+import { RefreshIcon } from "./components/Icons.jsx";
 
-const SHORT_NAMES = {
-  t5: "Local T5",
-  ollama: "Ollama",
-  openai_compat: "Cloud API",
-};
-
-export default function Status({ api, onEngines }) {
+export default function Status({ api }) {
   const [status, setStatus] = useState("Checking…");
+  const [tone, setTone] = useState("warn");
+
   const check = useCallback(() => {
     fetch(`${api}/health`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((d) => {
-        if (onEngines && d.engines) onEngines(d.engines);
-        const avail = d.engines?.available_engines || {};
-        const anyReady = Object.values(avail).some((e) => e.ready);
-        const t5Ver = d.paraphraser_version ? `Local T5 v${d.paraphraser_version}` : d.paraphraser_mode_prefixes ? "Local T5 v7" : "Local T5 v6";
-        if (anyReady) {
-          const active = d.engines?.active_engine;
-          const t5Tag = active === "t5" ? t5Ver : null;
-          setStatus(`Ready · ${t5Tag || SHORT_NAMES[active] || active || "OK"}`);
-        } else if (d.paraphraser_weights_found) {
-          setStatus(`Ready · ${t5Ver}`);
+        const t5Ready = Boolean(d.engines?.available_engines?.t5?.ready || d.paraphraser_weights_found);
+        const ver = d.paraphraser_version
+          ? `v${d.paraphraser_version}`
+          : d.paraphraser_mode_prefixes
+            ? "v7"
+            : "v6";
+        if (t5Ready) {
+          setStatus(`Ready · ${ver}`);
+          setTone("ready");
         } else {
-          setStatus("Setup engine");
+          setStatus("Model offline");
+          setTone("warn");
         }
       })
       .catch(() => {
-        if (onEngines) onEngines(null);
         setStatus("Offline");
+        setTone("offline");
       });
-  }, [api, onEngines]);
+  }, [api]);
+
   useEffect(check, [check]);
-  return <button className="status" onClick={check} title="Check backend status again">{status} ↻</button>;
+
+  return (
+    <button
+      className={`status-pill is-${tone}`}
+      onClick={() => {
+        setTone("warn");
+        check();
+      }}
+      title="Check OpenQuil backend status"
+    >
+      <span className="status-dot" aria-hidden="true" />
+      <span>{status}</span>
+      <RefreshIcon width={13} height={13} className="status-refresh" />
+    </button>
+  );
 }

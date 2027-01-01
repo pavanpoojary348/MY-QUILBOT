@@ -112,6 +112,7 @@ def _load_t5(path, use_gpu=True):
     device = get_device() if use_gpu else "cpu"
     dtype = torch.bfloat16 if device == "cuda" and torch.cuda.is_bf16_supported() else None
     model = T5ForConditionalGeneration.from_pretrained(path, dtype=dtype).eval().to(device)
+    logger.warning("Loaded T5 model %s on %s (dtype=%s)", p.name, device, dtype or "float32")
     return tokenizer, model
 
 
@@ -369,7 +370,7 @@ def _clean_generated_text(text):
     return s.strip()
 
 
-def generate_candidates(sentence, num_candidates=5, temperature=0.85, top_p=0.88, mode="standard"):
+def generate_candidates(sentence, num_candidates=3, temperature=0.80, top_p=0.86, mode="standard"):
     tokenizer, model = get_model("paraphraser")
     prefix = MODE_PREFIXES.get(mode, "paraphrase: ") if paraphraser_mode_prefixes() else "paraphrase: "
     inputs = tokenizer(prefix + sentence, return_tensors="pt")
@@ -379,24 +380,25 @@ def generate_candidates(sentence, num_candidates=5, temperature=0.85, top_p=0.88
         return []
     inputs = _move_inputs(inputs, model)
     # Keep generation length tight so decoding stays fast and GPU memory stays very low.
-    len_mult = 1.8 if mode == "expand" else 1.45
-    max_len = min(MAX_PARAPHRASE_TOKENS, max(28, int(in_len * len_mult) + 8))
+    len_mult = 1.65 if mode == "expand" else 1.35
+    max_len = min(MAX_PARAPHRASE_TOKENS, max(24, int(in_len * len_mult) + 6))
 
-    # Lightweight hybrid decoding: 1 fast greedy pass (no heavy beam-search VRAM spike)
-    # plus a small batch of calibrated samples for distinct alternatives.
-    sample_count = max(0, num_candidates - 1)
-    texts = []
+    # Single-pass lightweight sampling: 1 model.generate() call keeps VRAM minimal
+    # and cuts latency roughly in half compared to running beam + sampling separately.
     with inference_mode():
-        greedy_ids = model.generate(**inputs, max_length=max_len, do_sample=False)
-        texts.extend(_clean_generated_text(t) for t in tokenizer.batch_decode(greedy_ids, skip_special_tokens=True))
-        if sample_count:
-            sample_ids = model.generate(
-                **inputs, max_length=max_len,
-                do_sample=True, top_p=top_p, temperature=temperature,
-                num_return_sequences=sample_count,
-            )
-            texts.extend(_clean_generated_text(t) for t in tokenizer.batch_decode(sample_ids, skip_special_tokens=True))
-    texts = [t for t in texts if t]
+        out_ids = model.generate(
+            **inputs,
+            max_length=max_len,
+            do_sample=True,
+            top_p=top_p,
+            temperature=temperature,
+            num_return_sequences=max(1, num_candidates),
+        )
+    texts = [
+        cleaned
+        for t in tokenizer.batch_decode(out_ids, skip_special_tokens=True)
+        if (cleaned := _clean_generated_text(t))
+    ]
     if not texts:
         return []
     similarities = semantic_similarities(sentence, texts)
@@ -439,17 +441,17 @@ def _candidate_score(original, candidate, mode="standard", target_ratio=None):
 
 # Modes only tune sampling and filtering of the one paraphraser model; none is
 # separately fine-tuned. "ratio" bounds candidate/original word count.
-BASE_SETTINGS = dict(temperature=0.85, top_p=0.88, num_candidates=5, similarity_min=0.85,
+BASE_SETTINGS = dict(temperature=0.80, top_p=0.86, num_candidates=3, similarity_min=0.85,
                      overlap_min=0.10, overlap_max=0.78, ratio=(0.0, 99.0))
 MODES = {
     "standard": {},
-    "fluency": dict(temperature=0.70, similarity_min=0.88, overlap_max=0.82),
-    "formal": dict(temperature=0.75, top_p=0.85, similarity_min=0.87),
-    "academic": dict(temperature=0.75, top_p=0.85, similarity_min=0.86),
-    "simple": dict(temperature=0.75, top_p=0.82, ratio=(0.0, 1.1)),
-    "creative": dict(temperature=1.05, top_p=0.92, num_candidates=6, similarity_min=0.80),
-    "expand": dict(num_candidates=6, ratio=(1.1, 2.0)),
-    "shorten": dict(num_candidates=6, overlap_max=0.80, ratio=(0.0, 0.9)),
+    "fluency": dict(temperature=0.65, similarity_min=0.88, overlap_max=0.82),
+    "formal": dict(temperature=0.72, top_p=0.85, similarity_min=0.87),
+    "academic": dict(temperature=0.72, top_p=0.85, similarity_min=0.86),
+    "simple": dict(temperature=0.72, top_p=0.82, ratio=(0.0, 1.1)),
+    "creative": dict(temperature=1.00, top_p=0.92, num_candidates=4, similarity_min=0.80),
+    "expand": dict(num_candidates=4, ratio=(1.1, 2.0)),
+    "shorten": dict(num_candidates=4, overlap_max=0.80, ratio=(0.0, 0.9)),
 }
 Mode = Literal["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"]
 Engine = Literal["auto", "t5", "ollama", "openai_compat"]

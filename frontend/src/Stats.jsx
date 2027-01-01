@@ -1,4 +1,10 @@
 import {
+  ActivityIcon,
+  CheckCircleIcon,
+  SparkleIcon,
+  WarningIcon,
+} from "./components/Icons.jsx";
+import {
   applyPhraseReplacement,
   findAiCliches,
   findConciseSuggestions,
@@ -23,12 +29,56 @@ const PASSIVE_RE = /\b(?:am|is|are|was|were|be|been|being)\s+(?:[a-z]+ed|broken|
 const syllables = (w) => Math.max(1, (w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").match(/[aeiouy]{1,2}/g) || []).length);
 const minutes = (n, wpm) => `${Math.floor(n / wpm)}m ${Math.round(((n % wpm) / wpm) * 60)}s`;
 
+function ReadabilityGauge({ score, label }) {
+  const clamped = score === null ? 0 : Math.max(0, Math.min(100, score));
+  const r = 42;
+  const circ = 2 * Math.PI * r;
+  const offset = circ - (clamped / 100) * circ;
+  const tone = score === null ? "muted" : score >= 60 ? "good" : score >= 40 ? "warn" : "bad";
+
+  return (
+    <div className={`gauge-card is-${tone}`}>
+      <svg width="108" height="108" viewBox="0 0 108 108" className="gauge-svg" aria-hidden="true">
+        <circle cx="54" cy="54" r={r} className="gauge-track" strokeWidth="9" fill="none" />
+        <circle
+          cx="54"
+          cy="54"
+          r={r}
+          className="gauge-arc"
+          strokeWidth="9"
+          fill="none"
+          strokeDasharray={circ}
+          strokeDashoffset={score === null ? circ : offset}
+        />
+      </svg>
+      <div className="gauge-center">
+        <strong>{score === null ? "–" : score}</strong>
+        <span>Flesch</span>
+      </div>
+      <div className="gauge-copy">
+        <small className="eyebrow">Readability Score</small>
+        <strong>{label}</strong>
+        <p className="muted">
+          {score === null
+            ? "Add a sentence on the left to score readability, rhythm, and clichés."
+            : score >= 70
+              ? "Clear and effortless for almost any reader."
+              : score >= 50
+                ? "Balanced clarity — typical for articles and essays."
+                : "Dense phrasing — try simplifying long sentences."}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function Stats({ text, onSendToParaphrase, onReplaceText }) {
   const list = text.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) ?? [];
   const n = list.length;
   const rawSentences = splitSentences(text);
   const sentences = rawSentences.length;
   const score = n && sentences ? Math.round(206.835 - 1.015 * (n / sentences) - 84.6 * (list.reduce((sum, w) => sum + syllables(w), 0) / n)) : null;
+  const readabilityLabel = score === null ? "Waiting for text" : LABELS.find(([min]) => score >= min)[1];
 
   const counts = {};
   const fillerCounts = {};
@@ -53,52 +103,94 @@ export default function Stats({ text, onSendToParaphrase, onReplaceText }) {
   const rows = [
     ["Words", n], ["Characters", text.length], ["Sentences", sentences],
     ["Paragraphs", text.split(/\n\s*\n/).filter((p) => p.trim()).length],
-    ["Words per sentence", sentences ? (n / sentences).toFixed(1) : 0],
-    ["Reading time", minutes(n, 238)], ["Speaking time", minutes(n, 150)],
-    ["Flesch Reading Ease", score === null ? "–" : `${score} · ${LABELS.find(([min]) => score >= min)[1]}`],
+    ["Avg / sentence", sentences ? `${(n / sentences).toFixed(1)} w` : "0"],
+    ["Reading", minutes(n, 238)], ["Speaking", minutes(n, 150)],
+  ];
+
+  const coachItems = [
+    {
+      title: `Long sentences (>25w)`,
+      value: longSentences.length,
+      warn: longSentences.length > 0,
+      note: longSentences.length ? "Try splitting long clauses for easier reading." : "Great sentence pacing.",
+      icon: ActivityIcon,
+    },
+    {
+      title: "Passive voice",
+      value: passiveMatches.length,
+      warn: passiveMatches.length > 0,
+      note: passiveMatches.length ? passiveMatches.slice(0, 3).join(" · ") : "Active, direct voice.",
+      icon: WarningIcon,
+    },
+    {
+      title: "Filler words",
+      value: fillerHits.reduce((s, [, c]) => s + c, 0),
+      warn: fillerHits.length > 0,
+      note: fillerHits.length ? fillerHits.slice(0, 4).map(([w, c]) => `${w} (${c})`).join(", ") : "Crisp, filler-free phrasing.",
+      icon: SparkleIcon,
+    },
+    {
+      title: "AI clichés / fluff",
+      value: cliches.reduce((s, h) => s + h.count, 0),
+      warn: cliches.length > 0,
+      note: cliches.length ? cliches.slice(0, 3).map((h) => `${h.phrase} (${h.count})`).join(", ") : "No robotic stock phrases.",
+      icon: WarningIcon,
+    },
+    {
+      title: "Rhythm variety",
+      value: burstiness ? `σ=${burstiness.stdDev}` : "–",
+      warn: Boolean(burstiness && burstiness.stdDev < 3.5),
+      note: burstiness ? burstiness.label : "Need 2+ sentences to measure.",
+      icon: ActivityIcon,
+    },
+    {
+      title: "Repeated starters",
+      value: starters.length,
+      warn: starters.length > 0,
+      note: starters.length ? starters.map(([w, c]) => `“${w}” (${c}×)`).join(", ") : "Varied sentence openings.",
+      icon: CheckCircleIcon,
+    },
   ];
 
   return (
-    <section>
-      <dl>{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+    <section className="stats-panel">
+      <ReadabilityGauge score={score} label={readabilityLabel} />
 
-      <h2>Writing &amp; Naturalness Coach</h2>
+      <dl className="kpi-grid">
+        {rows.map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <div className="subhead">
+        <h3>Writing &amp; Naturalness Coach</h3>
+        <span className="chip-subtle">100% client-side</span>
+      </div>
       <div className="coach-grid">
-        <div className={`coach-card${longSentences.length ? " warn" : ""}`}>
-          <strong>Long sentences (&gt;25 words): {longSentences.length}</strong>
-          <small>{longSentences.length ? "Try splitting long clauses for easier reading." : "Great sentence pacing."}</small>
-        </div>
-        <div className={`coach-card${passiveMatches.length ? " warn" : ""}`}>
-          <strong>Passive voice hits: {passiveMatches.length}</strong>
-          <small>{passiveMatches.length ? passiveMatches.slice(0, 4).join(" · ") : "Active, direct voice."}</small>
-        </div>
-        <div className={`coach-card${fillerHits.length ? " warn" : ""}`}>
-          <strong>Weak / filler words: {fillerHits.reduce((s, [, c]) => s + c, 0)}</strong>
-          <small>{fillerHits.length ? fillerHits.map(([w, c]) => `${w} (${c})`).join(", ") : "Crisp, filler-free phrasing."}</small>
-        </div>
-        <div className={`coach-card${cliches.length ? " warn" : ""}`}>
-          <strong>AI clichés / fluff: {cliches.reduce((s, h) => s + h.count, 0)}</strong>
-          <small>{cliches.length ? cliches.slice(0, 4).map((h) => `${h.phrase} (${h.count})`).join(", ") : "No robotic stock phrases."}</small>
-        </div>
-        <div className={`coach-card${burstiness && burstiness.stdDev < 3.5 ? " warn" : ""}`}>
-          <strong>Rhythm variety: {burstiness ? `${burstiness.label} (σ=${burstiness.stdDev})` : "Need 2+ sentences"}</strong>
-          <small>Mix short and long sentences to avoid robotic pacing.</small>
-        </div>
-        <div className={`coach-card${starters.length ? " warn" : ""}`}>
-          <strong>Repeated starters: {starters.length}</strong>
-          <small>{starters.length ? starters.map(([w, c]) => `“${w}” (${c}×)`).join(", ") : "Varied sentence openings."}</small>
-        </div>
+        {coachItems.map(({ title, value, warn, note, icon: Icon }) => (
+          <div key={title} className={`coach-card${warn ? " warn" : " ok"}`}>
+            <div className="coach-top">
+              <Icon width={14} height={14} />
+              <span className="coach-val">{value}</span>
+            </div>
+            <strong>{title}</strong>
+            <small>{note}</small>
+          </div>
+        ))}
       </div>
 
       {concise.length > 0 && (
         <>
-          <h2>Conciseness Fixes</h2>
+          <h3 className="section-label">Conciseness Fixes</h3>
           <ul className="coach-list">
             {concise.map(({ phrase, replacement }) => (
               <li key={phrase}>
                 <span>Replace <del>{phrase}</del> → <strong>{replacement}</strong></span>
                 {onReplaceText && (
-                  <button onClick={() => onReplaceText(applyPhraseReplacement(text, phrase, replacement))}>
+                  <button className="btn-soft" onClick={() => onReplaceText(applyPhraseReplacement(text, phrase, replacement))}>
                     Apply fix
                   </button>
                 )}
@@ -110,14 +202,16 @@ export default function Stats({ text, onSendToParaphrase, onReplaceText }) {
 
       {longSentences.length > 0 && (
         <>
-          <h2>Long Sentences</h2>
+          <h3 className="section-label">Long Sentences</h3>
           <ul className="coach-list">
             {longSentences.slice(0, 3).map((s, i) => (
               <li key={i}>
                 <small>{s.words} words</small>
                 <span>{s.text.length > 140 ? `${s.text.slice(0, 140)}…` : s.text}</span>
                 {onSendToParaphrase && (
-                  <button onClick={() => onSendToParaphrase(s.text)}>Shorten in Paraphraser</button>
+                  <button className="btn-soft" onClick={() => onSendToParaphrase(s.text)}>
+                    Shorten in Paraphraser
+                  </button>
                 )}
               </li>
             ))}
@@ -125,8 +219,14 @@ export default function Stats({ text, onSendToParaphrase, onReplaceText }) {
         </>
       )}
 
-      <h2>Repeated words</h2>
-      <p>{top.length ? top.map(([w, c]) => `${w} (${c})`).join(", ") : "None yet."}</p>
+      <div className="repeated-box">
+        <span className="eyebrow">Repeated words</span>
+        <div className="chip-row">
+          {top.length
+            ? top.map(([w, c]) => <span key={w} className="word-chip">{w} <b>{c}</b></span>)
+            : <span className="muted">No repeated words yet.</span>}
+        </div>
+      </div>
     </section>
   );
 }
