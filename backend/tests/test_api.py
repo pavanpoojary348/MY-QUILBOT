@@ -88,7 +88,8 @@ def test_root_and_health():
 def test_paraphrase_is_batched():
     body = client.post("/paraphrase", json={"text": "The cat sat on the mat."}).json()
     assert body["confident"] and body["paraphrased"] == "A feline rested on a rug."
-    assert FakeModel.calls == 1
+    # Two batched calls: beam search + calibrated sampling (not 1 call per candidate).
+    assert FakeModel.calls == 2
 
 
 def test_too_long_sentence_is_kept():

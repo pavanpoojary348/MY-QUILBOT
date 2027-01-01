@@ -643,7 +643,7 @@ export default function App() {
                     {s.alternatives?.length > 1 && <button onClick={() => cycle(i)}>Next alternative</button>}
                     <button onClick={() => rephrase(i)} disabled={busy !== null}>{busy === i ? "Working…" : "Re-phrase sentence"}</button>
                   </div>
-                  {!s.confident && <small>No rewrite passed the meaning and wording checks.</small>}
+                  {!s.confident && <small>No rewrite passed the meaning and wording checks — try adding punctuation, another mode, or switching engines.</small>}
                 </li>
               );
             })}

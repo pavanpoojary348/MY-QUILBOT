@@ -227,6 +227,8 @@ def _nli_contradiction_probs(original, candidates):
     enabled = (os.getenv("NLI_ENABLED") or "1").strip().lower()
     if enabled in ("0", "false", "no") or not candidates:
         return None
+    if "nli" in _errors:
+        return None
     try:
         model = get_model("nli")
         id2label = getattr(getattr(model, "model", None), "config", None)
@@ -299,7 +301,7 @@ def paraphraser_mode_prefixes():
     return bool(_meta_cache["mode_prefixes"])
 
 
-def generate_candidates(sentence, num_candidates=8, temperature=1.2, top_p=0.9, mode="standard"):
+def generate_candidates(sentence, num_candidates=8, temperature=0.85, top_p=0.88, mode="standard"):
     tokenizer, model = get_model("paraphraser")
     prefix = MODE_PREFIXES.get(mode, "paraphrase: ") if paraphraser_mode_prefixes() else "paraphrase: "
     inputs = tokenizer(prefix + sentence, return_tensors="pt")
@@ -307,13 +309,25 @@ def generate_candidates(sentence, num_candidates=8, temperature=1.2, top_p=0.9, 
     if inputs.input_ids.shape[-1] > MAX_PARAPHRASE_TOKENS:
         return []
 
+    # Hybrid decoding: include 2 clean beam-search candidates alongside moderate sampling
+    # so small T5 models stop collapsing into chaotic high-temperature hallucinations.
+    beam_count = min(2, max(1, num_candidates // 4))
+    sample_count = max(0, num_candidates - beam_count)
+    texts = []
     with inference_mode():
-        output_ids = model.generate(
-            **inputs, max_length=MAX_PARAPHRASE_TOKENS,
-            do_sample=True, top_p=top_p, temperature=temperature,
-            num_return_sequences=num_candidates,
-        )
-    texts = tokenizer.batch_decode(output_ids, skip_special_tokens=True)
+        if beam_count:
+            beam_ids = model.generate(
+                **inputs, max_length=MAX_PARAPHRASE_TOKENS,
+                num_beams=max(4, beam_count), num_return_sequences=beam_count,
+            )
+            texts.extend(tokenizer.batch_decode(beam_ids, skip_special_tokens=True))
+        if sample_count:
+            sample_ids = model.generate(
+                **inputs, max_length=MAX_PARAPHRASE_TOKENS,
+                do_sample=True, top_p=top_p, temperature=temperature,
+                num_return_sequences=sample_count,
+            )
+            texts.extend(tokenizer.batch_decode(sample_ids, skip_special_tokens=True))
     similarities = semantic_similarities(sentence, texts)
     return [(t, word_overlap(sentence, t), sim) for t, sim in zip(texts, similarities)]
 
@@ -354,17 +368,17 @@ def _candidate_score(original, candidate, mode="standard", target_ratio=None):
 
 # Modes only tune sampling and filtering of the one paraphraser model; none is
 # separately fine-tuned. "ratio" bounds candidate/original word count.
-BASE_SETTINGS = dict(temperature=1.2, top_p=0.9, num_candidates=8, similarity_min=0.85,
-                     overlap_min=0.10, overlap_max=0.55, ratio=(0.0, 99.0))
+BASE_SETTINGS = dict(temperature=0.85, top_p=0.88, num_candidates=8, similarity_min=0.85,
+                     overlap_min=0.10, overlap_max=0.78, ratio=(0.0, 99.0))
 MODES = {
     "standard": {},
-    "fluency": dict(temperature=0.9, similarity_min=0.88, overlap_max=0.70),
-    "formal": dict(temperature=1.0, top_p=0.85, similarity_min=0.87),
-    "academic": dict(temperature=0.95, top_p=0.85, similarity_min=0.87),
-    "simple": dict(temperature=1.0, top_p=0.8, ratio=(0.0, 1.1)),
-    "creative": dict(temperature=1.5, top_p=0.95, num_candidates=12, similarity_min=0.80),
+    "fluency": dict(temperature=0.70, similarity_min=0.88, overlap_max=0.82),
+    "formal": dict(temperature=0.75, top_p=0.85, similarity_min=0.87),
+    "academic": dict(temperature=0.75, top_p=0.85, similarity_min=0.86),
+    "simple": dict(temperature=0.75, top_p=0.82, ratio=(0.0, 1.1)),
+    "creative": dict(temperature=1.05, top_p=0.92, num_candidates=12, similarity_min=0.80),
     "expand": dict(num_candidates=12, ratio=(1.1, 2.0)),
-    "shorten": dict(num_candidates=12, overlap_max=0.75, ratio=(0.0, 0.9)),
+    "shorten": dict(num_candidates=12, overlap_max=0.80, ratio=(0.0, 0.9)),
 }
 Mode = Literal["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"]
 Engine = Literal["auto", "t5", "ollama", "openai_compat"]
