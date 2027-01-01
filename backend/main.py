@@ -80,7 +80,12 @@ def provider_error_handler(request, exc):
 
 
 def get_device():
-    """Prefer CUDA when available (e.g. local RTX GPU), else CPU."""
+    """Prefer CUDA when available unless DEVICE=cpu is set."""
+    override = (os.getenv("DEVICE") or "").strip().lower()
+    if override == "cpu":
+        return "cpu"
+    if override == "cuda":
+        return "cuda"
     try:
         import torch
         return "cuda" if torch.cuda.is_available() else "cpu"
@@ -88,7 +93,7 @@ def get_device():
         return "cpu"
 
 
-def _load_t5(path):
+def _load_t5(path, use_gpu=True):
     import torch
     from transformers import T5ForConditionalGeneration, T5Tokenizer
     p = Path(path)
@@ -104,7 +109,7 @@ def _load_t5(path):
                 if src.is_file():
                     shutil.copy2(src, Path(tmp) / name)
             tokenizer = T5Tokenizer.from_pretrained(tmp)
-    device = get_device()
+    device = get_device() if use_gpu else "cpu"
     dtype = torch.bfloat16 if device == "cuda" and torch.cuda.is_bf16_supported() else None
     model = T5ForConditionalGeneration.from_pretrained(path, dtype=dtype).eval().to(device)
     return tokenizer, model
@@ -115,27 +120,28 @@ def _load_paraphraser():
         raise FileNotFoundError(
             f"weights not found at {MODEL_PATH}. Place paraphraser-v6 there or set PARAPHRASER_MODEL_PATH."
         )
-    return _load_t5(str(MODEL_PATH))
+    return _load_t5(str(MODEL_PATH), use_gpu=True)
 
 
 def _load_embedder():
+    # Keep small helper models on CPU (~25ms/request) so GPU VRAM stays tiny (< 0.8 GB).
     from sentence_transformers import SentenceTransformer
-    return SentenceTransformer("all-MiniLM-L6-v2", device=get_device())
+    return SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
 
 
 def _load_fill_mask():
     from transformers import pipeline
-    return pipeline("fill-mask", model="bert-base-uncased", device=0 if get_device() == "cuda" else -1)
+    return pipeline("fill-mask", model="bert-base-uncased", device=-1)
 
 
 def _load_nli():
     from sentence_transformers import CrossEncoder
-    return CrossEncoder(NLI_MODEL_PATH, device=get_device())
+    return CrossEncoder(NLI_MODEL_PATH, device="cpu")
 
 
 LOADERS = {
     "paraphraser": _load_paraphraser,
-    "grammar": lambda: _load_t5(GRAMMAR_MODEL_PATH),
+    "grammar": lambda: _load_t5(GRAMMAR_MODEL_PATH, use_gpu=False),
     "embedder": _load_embedder,
     "fill_mask": _load_fill_mask,
     "nli": _load_nli,
@@ -348,7 +354,7 @@ def _clean_generated_text(text):
     return s.strip()
 
 
-def generate_candidates(sentence, num_candidates=8, temperature=0.85, top_p=0.88, mode="standard"):
+def generate_candidates(sentence, num_candidates=5, temperature=0.85, top_p=0.88, mode="standard"):
     tokenizer, model = get_model("paraphraser")
     prefix = MODE_PREFIXES.get(mode, "paraphrase: ") if paraphraser_mode_prefixes() else "paraphrase: "
     inputs = tokenizer(prefix + sentence, return_tensors="pt")
@@ -357,21 +363,17 @@ def generate_candidates(sentence, num_candidates=8, temperature=0.85, top_p=0.88
     if in_len > MAX_PARAPHRASE_TOKENS:
         return []
     inputs = _move_inputs(inputs, model)
-    # Bound generation length to the sentence size for faster decoding.
-    max_len = min(MAX_PARAPHRASE_TOKENS, max(32, int(in_len * 2.2) + 8))
+    # Keep generation length tight so decoding stays fast and GPU memory stays very low.
+    len_mult = 1.8 if mode == "expand" else 1.45
+    max_len = min(MAX_PARAPHRASE_TOKENS, max(28, int(in_len * len_mult) + 8))
 
-    # Hybrid decoding: include 2 clean beam-search candidates alongside moderate sampling
-    # so small T5 models stop collapsing into chaotic high-temperature hallucinations.
-    beam_count = min(2, max(1, num_candidates // 4))
-    sample_count = max(0, num_candidates - beam_count)
+    # Lightweight hybrid decoding: 1 fast greedy pass (no heavy beam-search VRAM spike)
+    # plus a small batch of calibrated samples for distinct alternatives.
+    sample_count = max(0, num_candidates - 1)
     texts = []
     with inference_mode():
-        if beam_count:
-            beam_ids = model.generate(
-                **inputs, max_length=max_len,
-                num_beams=max(4, beam_count), num_return_sequences=beam_count,
-            )
-            texts.extend(_clean_generated_text(t) for t in tokenizer.batch_decode(beam_ids, skip_special_tokens=True))
+        greedy_ids = model.generate(**inputs, max_length=max_len, do_sample=False)
+        texts.extend(_clean_generated_text(t) for t in tokenizer.batch_decode(greedy_ids, skip_special_tokens=True))
         if sample_count:
             sample_ids = model.generate(
                 **inputs, max_length=max_len,
@@ -422,7 +424,7 @@ def _candidate_score(original, candidate, mode="standard", target_ratio=None):
 
 # Modes only tune sampling and filtering of the one paraphraser model; none is
 # separately fine-tuned. "ratio" bounds candidate/original word count.
-BASE_SETTINGS = dict(temperature=0.85, top_p=0.88, num_candidates=8, similarity_min=0.85,
+BASE_SETTINGS = dict(temperature=0.85, top_p=0.88, num_candidates=5, similarity_min=0.85,
                      overlap_min=0.10, overlap_max=0.78, ratio=(0.0, 99.0))
 MODES = {
     "standard": {},
@@ -430,9 +432,9 @@ MODES = {
     "formal": dict(temperature=0.75, top_p=0.85, similarity_min=0.87),
     "academic": dict(temperature=0.75, top_p=0.85, similarity_min=0.86),
     "simple": dict(temperature=0.75, top_p=0.82, ratio=(0.0, 1.1)),
-    "creative": dict(temperature=1.05, top_p=0.92, num_candidates=12, similarity_min=0.80),
-    "expand": dict(num_candidates=12, ratio=(1.1, 2.0)),
-    "shorten": dict(num_candidates=12, overlap_max=0.80, ratio=(0.0, 0.9)),
+    "creative": dict(temperature=1.05, top_p=0.92, num_candidates=6, similarity_min=0.80),
+    "expand": dict(num_candidates=6, ratio=(1.1, 2.0)),
+    "shorten": dict(num_candidates=6, overlap_max=0.80, ratio=(0.0, 0.9)),
 }
 Mode = Literal["standard", "fluency", "formal", "academic", "simple", "creative", "expand", "shorten"]
 Engine = Literal["auto", "t5", "ollama", "openai_compat"]
