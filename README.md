@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/og-image.png" alt="OpenQuil — Free, Private AI Writing Studio" width="760" />
+<img src="frontend/public/og-image.png" alt="OpenQuil — Free, Private Writing Tool" width="760" />
 
 <br />
 
@@ -12,7 +12,7 @@
 
 </div>
 
-OpenQuil is an open-source writing studio inspired by QuillBot. Instead of paying for a cloud GPU server or wrapping a third-party LLM API, OpenQuil runs **custom fine-tuned T5 models directly inside the visitor's browser** using **Transformers.js + quantized ONNX (`QUInt8`)** — so it stays **100% free, serverless, and private** (your text never leaves your browser).
+OpenQuil is an open-source writing tool inspired by QuillBot. Instead of paying for a cloud GPU server or wrapping a third-party LLM API, OpenQuil runs **custom fine-tuned T5 models directly inside the visitor's browser** using **Transformers.js + quantized ONNX (`QUInt8`)** — so it stays **100% free, serverless, and private** (your text never leaves your browser).
 
 <div align="center">
   <img src="frontend/public/demo.gif" alt="OpenQuil live walkthrough — Paraphraser, Compare diff, WordNet synonyms, Grammar checker, Readability Coach, and dark mode" width="840" />
@@ -34,7 +34,7 @@ OpenQuil is an open-source writing studio inspired by QuillBot. Instead of payin
   - **Freeze words** keep exact terms untouched.
   - **Grammar-slip filter** rejects awkward outputs (such as auxiliary/participle mismatches, repeated words, or broken punctuation).
   - **Polish grammar toggle** runs a fast greedy `fluency:` pass on the winning rewrite.
-- **Complete Writing Studio:**
+- **Complete Writing Toolkit:**
   - **12,000+ Offline WordNet Synonyms** (lazy-loaded `synonyms.json`, instant `<1 ms`, zero external APIs) plus stemming fallback.
   - **Before → After Readability Metrics Strip** (Flesch delta, word delta, `%` changed).
   - **Editable Output (`Edit` / `Done`)** and per-sentence **`Restore original`**.

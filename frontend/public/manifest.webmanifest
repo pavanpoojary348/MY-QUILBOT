@@ -1,7 +1,7 @@
 {
-  "name": "OpenQuil — Free AI Writing Studio",
+  "name": "OpenQuil — Free Writing Tool",
   "short_name": "OpenQuil",
-  "description": "Free, private writing studio powered by custom fine-tuned T5 models running directly in your browser.",
+  "description": "Free, private writing tool powered by custom fine-tuned T5 models running directly in your browser.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
