@@ -103,8 +103,101 @@ export function preservesFrozenWords(candidate, freezeWords = []) {
   });
 }
 
+export const MODEL_PRESETS = {
+  v7: {
+    id: "v7",
+    label: "v7 Lite",
+    shortLabel: "Lite",
+    repo: "powerkick/openquil-paraphraser-v7-onnx",
+    approxSize: "~93 MB",
+    description: "Fast first download (~93 MB, 60M params)",
+  },
+  v8: {
+    id: "v8",
+    label: "v8 Full",
+    shortLabel: "Full",
+    repo: "powerkick/openquil-paraphraser-v8-onnx",
+    approxSize: "~264 MB",
+    description: "Best quality, pure-human data (~264 MB, 248M params)",
+  },
+};
+
+export function normalizeModelPreset(key) {
+  return key === "v8" ? "v8" : "v7";
+}
+
+const BAD_AUX_ING_RE =
+  /\b(?:has|have|had)\s+(?:preparing|going|doing|making|taking|working|playing|running|looking|trying|using|coming|getting|moving|staying|leaving|waiting|hoping|planning|expecting|starting|ending|building|facing|helping|giving|showing|seeking|calling|deciding|writing|reading|saying|putting|bringing|sitting|standing|winning|losing|finishing|completing|holding|leading|keeping|turning|watching|sending|telling|asking|finding|buying|selling|paying|meeting|learning|teaching|talking|walking|driving|eating|drinking|sleeping)\b/i;
+const REPEATED_WORD_RE = /\b(?!had\s+had\b|that\s+that\b)([a-z]{2,})\s+\1\b/i;
+const DOUBLE_CONJ_RE = /\b(?:and|but|or|so)\s+(?:and|but|or|so)\b/i;
+const BAD_PUNCT_RE = /,\s*[.,;:]|[.;:]\s*,/;
+
+// Catch obvious neural slips such as "and has preparing for", "the the", or "and but".
+export function hasGrammarSlip(original, candidate) {
+  if (!candidate) return true;
+  if (BAD_AUX_ING_RE.test(candidate) && !BAD_AUX_ING_RE.test(original || "")) return true;
+  if (REPEATED_WORD_RE.test(candidate) && !REPEATED_WORD_RE.test(original || "")) return true;
+  if (DOUBLE_CONJ_RE.test(candidate) && !DOUBLE_CONJ_RE.test(original || "")) return true;
+  if (BAD_PUNCT_RE.test(candidate)) return true;
+  return false;
+}
+
+export function wordChangeRatio(original, candidate) {
+  const a = contentWords(original);
+  const b = contentWords(candidate);
+  if (!a.size && !b.size) return 0;
+  let shared = 0;
+  for (const w of a) {
+    if (b.has(w)) shared++;
+  }
+  const union = a.size + b.size - shared;
+  return union ? 1 - shared / union : 0;
+}
+
+const NEGATION_RE =
+  /\b(?:not|never|no|none|nothing|neither|nor|cannot|won['’]t|don['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|can['’]t|couldn['’]t|shouldn['’]t|wouldn['’]t|hasn['’]t|haven['’]t|hadn['’]t)\b/gi;
+
+// Prevent flipping polarity (e.g. "could not be delayed" -> "was delayed" or adding "won't").
+export function preservesNegation(original, candidate) {
+  const origNeg = ((original || "").match(NEGATION_RE) ?? []).length > 0;
+  const candNeg = ((candidate || "").match(NEGATION_RE) ?? []).length > 0;
+  return origNeg === candNeg;
+}
+
+// Keep all numbers/years from the source text (prevents dropping "2027", "2nd", etc.).
+export function preservesNumbers(original, candidate) {
+  const origNums = new Set((original || "").match(/\d+(?:[.,]\d+)*/g) ?? []);
+  if (!origNums.size) return true;
+  const candNums = new Set((candidate || "").match(/\d+(?:[.,]\d+)*/g) ?? []);
+  for (const n of origNums) {
+    if (!candNums.has(n)) return false;
+  }
+  return true;
+}
+
+function properNounRetention(original, candidate) {
+  const origClean = (original || "").replace(CONTRACTIONS_RE, "");
+  const nouns = new Set();
+  for (const m of origClean.matchAll(/\b[A-Z][a-zA-Z0-9'-]*\b/g)) {
+    const idx = m.index ?? 0;
+    const before = origClean.slice(0, idx);
+    if (!before.trim() || /[.!?\n]["'“‘([]*\s*$/.test(before)) continue;
+    if (m[0] === "I") continue;
+    nouns.add(m[0].toLowerCase());
+  }
+  if (!nouns.size) return 1;
+  const candLower = (candidate || "").toLowerCase();
+  let kept = 0;
+  for (const n of nouns) {
+    if (candLower.includes(n)) kept++;
+  }
+  return kept / nouns.size;
+}
+
 export function scoreCandidate(original, candidate, mode, level = 2) {
   const ov = wordOverlap(original, candidate);
+  const changeRatio = wordChangeRatio(original, candidate);
+  const nounKeep = properNounRetention(original, candidate);
   const origLen = Math.max(1, (original.trim().split(/\s+/).filter(Boolean)).length);
   const candLen = Math.max(1, (candidate.trim().split(/\s+/).filter(Boolean)).length);
   const ratio = candLen / origLen;
@@ -114,9 +207,15 @@ export function scoreCandidate(original, candidate, mode, level = 2) {
 
   const ovScore = 1 - Math.min(1, Math.abs(ov - targetOv));
   const lenScore = 1 - Math.min(1, Math.abs(ratio - targetRatio));
-  const changedBonus = candidate.toLowerCase().trim() === original.toLowerCase().trim() ? -0.35 : 0;
+  const isIdentical = candidate.toLowerCase().trim() === original.toLowerCase().trim();
+  const changedBonus = isIdentical
+    ? -0.45
+    : mode !== "fluency" && changeRatio < 0.09
+      ? -0.22
+      : 0;
+  const entityPenalty = mode === "shorten" ? (nounKeep - 1) * 0.25 : (nounKeep - 1) * 0.65;
 
-  return 0.65 * ovScore + 0.35 * lenScore + changedBonus;
+  return 0.65 * ovScore + 0.35 * lenScore + changedBonus + entityPenalty;
 }
 
 export function pickCandidates(original, rawCandidates, mode, level = 2, freezeWords = []) {
@@ -133,6 +232,9 @@ export function pickCandidates(original, rawCandidates, mode, level = 2, freezeW
 
     if (introducesNewEntities(original, clean)) continue;
     if (!preservesFrozenWords(clean, freezeWords)) continue;
+    if (hasGrammarSlip(original, clean)) continue;
+    if (mode !== "fluency" && !preservesNegation(original, clean)) continue;
+    if (mode !== "fluency" && !preservesNumbers(original, clean)) continue;
     valid.push(clean);
   }
 

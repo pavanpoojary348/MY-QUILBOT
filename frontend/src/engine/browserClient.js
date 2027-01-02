@@ -1,21 +1,40 @@
-import { extractiveSummarize, localSynonyms } from "./nlp.js";
+import {
+  MODEL_PRESETS,
+  extractiveSummarize,
+  localSynonyms,
+  normalizeModelPreset,
+} from "./nlp.js";
 
-export const BROWSER_MODEL_ID =
-  import.meta.env.VITE_HF_ONNX_REPO || "powerkick/openquil-paraphraser-v8-onnx";
+const MODEL_PREF_KEY = "openquil-browser-model";
+const OVERRIDE_REPO = (import.meta.env.VITE_HF_ONNX_REPO || "").trim();
 
+function loadInitialPreset() {
+  try {
+    return normalizeModelPreset(localStorage.getItem(MODEL_PREF_KEY));
+  } catch {
+    return "v7";
+  }
+}
+
+let activePreset = loadInitialPreset();
 let worker = null;
 let nextId = 1;
 const pending = new Map();
 const listeners = new Set();
+const fileProgress = new Map();
+let preloadStartedFor = null;
+
+function activeModelId() {
+  return OVERRIDE_REPO || MODEL_PRESETS[activePreset].repo;
+}
 
 let modelState = {
   phase: "idle", // "idle" | "loading" | "ready" | "error"
   progress: 0,
   file: "",
   error: "",
+  preset: activePreset,
 };
-
-const fileProgress = new Map();
 
 function emit() {
   for (const fn of listeners) fn({ ...modelState });
@@ -31,6 +50,27 @@ export function subscribeBrowserModel(fn) {
   return () => listeners.delete(fn);
 }
 
+export function setBrowserModelPreset(presetKey) {
+  const next = normalizeModelPreset(presetKey);
+  if (next === activePreset) return;
+  activePreset = next;
+  preloadStartedFor = null;
+  fileProgress.clear();
+  try {
+    localStorage.setItem(MODEL_PREF_KEY, next);
+  } catch {
+    // ignore storage errors
+  }
+  modelState = {
+    phase: "idle",
+    progress: 0,
+    file: "",
+    error: "",
+    preset: next,
+  };
+  emit();
+}
+
 function updateProgress(info) {
   if (!info) return;
   if (info.status === "running") {
@@ -39,6 +79,7 @@ function updateProgress(info) {
       phase: "ready",
       progress: 100,
       file: info.total ? `Sentence ${info.done + 1}/${info.total}` : "",
+      preset: activePreset,
     };
     emit();
     return;
@@ -60,13 +101,14 @@ function updateProgress(info) {
     modelState = {
       phase: "loading",
       progress: pct,
-      file: info.file ? info.file.split("/").pop() : "v8 model",
+      file: info.file ? info.file.split("/").pop() : MODEL_PRESETS[activePreset].label,
       error: "",
+      preset: activePreset,
     };
     emit();
   } else if (info.status === "ready") {
     fileProgress.clear();
-    modelState = { phase: "ready", progress: 100, file: "", error: "" };
+    modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset };
     emit();
   }
 }
@@ -83,18 +125,30 @@ function ensureWorker() {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
+    // Ignore stale updates if the user switched between Lite (v7) and Full (v8).
+    const isCurrent = entry.preset === activePreset;
     if (type === "loaded") {
-      fileProgress.clear();
-      modelState = { phase: "ready", progress: 100, file: "", error: "" };
-      emit();
+      if (isCurrent) {
+        fileProgress.clear();
+        modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset };
+        emit();
+      }
       entry.resolve(data ?? true);
     } else if (type === "result") {
-      modelState = { phase: "ready", progress: 100, file: "", error: "" };
-      emit();
+      if (isCurrent) {
+        modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset };
+        emit();
+      }
       entry.resolve(data);
     } else if (type === "error") {
-      if (modelState.phase === "loading") {
-        modelState = { phase: "error", progress: 0, file: "", error: error || "Model failed to load." };
+      if (isCurrent && modelState.phase === "loading") {
+        modelState = {
+          phase: "error",
+          progress: 0,
+          file: "",
+          error: error || "Model failed to load.",
+          preset: activePreset,
+        };
         emit();
       }
       entry.reject(new Error(error || "Browser inference failed."));
@@ -102,7 +156,7 @@ function ensureWorker() {
   });
   worker.addEventListener("error", (err) => {
     const msg = err.message || "Browser worker crashed.";
-    modelState = { phase: "error", progress: 0, file: "", error: msg };
+    modelState = { phase: "error", progress: 0, file: "", error: msg, preset: activePreset };
     emit();
     for (const [, entry] of pending) entry.reject(new Error(msg));
     pending.clear();
@@ -111,20 +165,35 @@ function ensureWorker() {
 }
 
 function callWorker(type, payload) {
+  const preset = activePreset;
+  const modelId = activeModelId();
   return new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, { resolve, reject });
-    ensureWorker().postMessage({ id, type, payload: { ...payload, modelId: BROWSER_MODEL_ID } });
+    pending.set(id, { resolve, reject, preset });
+    ensureWorker().postMessage({ id, type, payload: { ...payload, modelId } });
   });
 }
 
 export async function preloadBrowserModel() {
   if (modelState.phase === "ready") return true;
   if (modelState.phase !== "loading") {
-    modelState = { phase: "loading", progress: 0, file: "Starting…", error: "" };
+    preloadStartedFor = activePreset;
+    modelState = {
+      phase: "loading",
+      progress: 0,
+      file: "Starting…",
+      error: "",
+      preset: activePreset,
+    };
     emit();
   }
   return callWorker("load", {});
+}
+
+// Kick off model download silently once the user starts interacting with text.
+export function triggerBackgroundPreload() {
+  if (modelState.phase !== "idle" || preloadStartedFor === activePreset) return;
+  preloadBrowserModel().catch(() => {});
 }
 
 export async function browserPost(path, body) {

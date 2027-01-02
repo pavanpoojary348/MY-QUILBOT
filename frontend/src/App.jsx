@@ -27,8 +27,11 @@ import { buildRtf, wordChangePercent } from "./utils/text.js";
 import {
   browserPost,
   getBrowserModelState,
+  setBrowserModelPreset,
   subscribeBrowserModel,
+  triggerBackgroundPreload,
 } from "./engine/browserClient.js";
+import { MODEL_PRESETS } from "./engine/nlp.js";
 
 const RAW_API = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/$/, "");
 const FORCE_MODE = (import.meta.env.VITE_ENGINE_MODE || "").trim().toLowerCase();
@@ -314,10 +317,16 @@ export default function App() {
   }
   function change(nextInput) {
     typedAt.current = 0;
+    if (USE_BROWSER && nextInput.trim() && (mode === "paraphrase" || mode === "grammar")) {
+      triggerBackgroundPreload();
+    }
     remember();
     reset(nextInput);
   }
   function type(nextInput, at) {
+    if (USE_BROWSER && nextInput.trim() && (mode === "paraphrase" || mode === "grammar")) {
+      triggerBackgroundPreload();
+    }
     if (at - typedAt.current > 1000) remember();
     typedAt.current = at;
     reset(nextInput);
@@ -521,6 +530,20 @@ export default function App() {
             >
               History <span className="count-pill">{history.length}</span>
             </button>
+            {USE_BROWSER && (
+              <div className="seg-toggle model-switch" role="group" aria-label="OpenQuil model size">
+                {["v7", "v8"].map((key) => (
+                  <button
+                    key={key}
+                    aria-pressed={modelState.preset === key}
+                    title={MODEL_PRESETS[key].description}
+                    onClick={() => setBrowserModelPreset(key)}
+                  >
+                    {MODEL_PRESETS[key].shortLabel}
+                  </button>
+                ))}
+              </div>
+            )}
             <Status api={API} browserMode={USE_BROWSER} />
             <button
               className="icon-btn theme-btn"
@@ -693,7 +716,7 @@ export default function App() {
                       <div className="loading-badge">
                         <SparkleIcon width={14} height={14} />{" "}
                         {USE_BROWSER && modelState.phase === "loading"
-                          ? `Downloading OpenQuil v8 (${modelState.progress}%)…`
+                          ? `Downloading OpenQuil ${MODEL_PRESETS[modelState.preset]?.label || "model"} (${modelState.progress}%)…`
                           : USE_BROWSER && modelState.file
                             ? `Rewriting (${modelState.file})…`
                             : "Crafting your rewrite…"}
@@ -729,7 +752,9 @@ export default function App() {
                       </div>
                       {USE_BROWSER && modelState.phase !== "ready" && (
                         <small className="browser-note">
-                          Runs 100% privately in your browser via OpenQuil v8 (downloads once, then cached).
+                          Runs 100% privately in your browser via OpenQuil{" "}
+                          {MODEL_PRESETS[modelState.preset]?.label || "v7 Lite"} (
+                          {MODEL_PRESETS[modelState.preset]?.approxSize || "~65 MB"} once, then cached).
                         </small>
                       )}
                     </div>

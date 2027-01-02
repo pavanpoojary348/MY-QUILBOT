@@ -1,117 +1,142 @@
-# MY-QUILBOT
+<div align="center">
 
-AI-powered writing assistant focused on paraphrasing, grammar improvement, and AI-assisted writing.
+<img src="frontend/public/favicon.svg" alt="OpenQuil logo" width="68" height="68" />
 
-## 🚀 Project Overview
+# OpenQuil
 
-MY-QUILBOT is an AI Writing Assistant project inspired by tools such as QuillBot.
+**Write clearly, freely & privately — \$0/month, no paywall, no third-party AI APIs.**
 
-The goal of this project is to build our own writing-assistance system rather than simply depending on an external paraphrasing API.
+[![Live Demo](https://img.shields.io/badge/Live-openquil.vercel.app-4338ca?style=flat-square)](https://openquil.vercel.app/)
+[![CI](https://img.shields.io/github/actions/workflow/status/pavanpoojary348/OpenQuil/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/pavanpoojary348/OpenQuil/actions)
+[![Hugging Face v8 ONNX](https://img.shields.io/badge/HF-paraphraser--v8--onnx-f97316?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v8-onnx)
+[![Hugging Face v7 Lite](https://img.shields.io/badge/HF-paraphraser--v7--onnx-6366f1?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v7-onnx)
 
-The system is being developed using machine learning and NLP techniques, with custom fine-tuned models and an evaluation pipeline for measuring paraphrasing quality.
+</div>
 
-## 🎯 Main Goals
+OpenQuil is an open-source writing studio inspired by QuillBot. Instead of paying for a cloud GPU server or wrapping a third-party LLM API, OpenQuil runs **custom fine-tuned T5 models directly inside the visitor's browser** using **Transformers.js + quantized ONNX (`QUInt8`)** — so it stays **100% free, serverless, and private** (your text never leaves your browser).
 
-- Generate meaningful paraphrases while preserving the original meaning
-- Improve sentence fluency and readability
-- Detect AI-generated text (planned, not built)
-- Detect and correct grammar errors
-- Build independent NLP models for different writing-assistance tasks
-- Provide a backend API for integrating the models into an application
-- Continuously evaluate and improve model quality
+---
 
-## 🧠 Current Architecture
+## Features
 
-A React + Vite frontend (`frontend/`) calls a FastAPI backend (`backend/`). Models load on first use:
+- **8 Paraphrase Modes:** `Standard`, `Fluency`, `Formal`, `Academic`, `Simple`, `Creative`, `Expand`, and `Shorten` — all powered by dedicated fine-tuned mode prefixes.
+- **Lite / Full Model Toggle (In-Browser):**
+  - **`v7 Lite` (~93 MB):** `google-t5/t5-small` (60M) — fast first visit, loads in ~1.8s once cached.
+  - **`v8 Full` (~264 MB):** `google/flan-t5-base` (248M) — trained on 100% human-written public datasets.
+  - Silently **preloads in the background** as soon as you start typing in Paraphraser or Grammar (and caches permanently in the browser).
+- **Quality & Safety Guards:**
+  - `introducesNewEntities()` protects names, numbers, dates, and acronyms.
+  - **Freeze words** keep exact terms untouched.
+  - **Grammar-slip filter** rejects awkward outputs (such as auxiliary/participle mismatches, repeated words, or broken punctuation).
+  - **Polish grammar toggle** runs a fast greedy `fluency:` pass on the winning rewrite.
+- **Complete Writing Studio:**
+  - **Grammar Checker** (`fluency:` mode with per-sentence Accept / Reject / Accept All).
+  - **Summarizer** (instant client-side extractive TF-IDF ranking, paragraph or bullets, Short/Medium/Long).
+  - **Readability & Naturalness Coach** (Flesch score, passive voice, filler words, AI clichés, sentence rhythm/burstiness, repeated starters, one-click conciseness fixes).
+  - **Compare / Clean word diff**, **Sentence Breakdown** with change meter, **History slide-over drawer** (private `localStorage`), Undo/Redo, `.txt`/`.md`/`.rtf` export, Print/PDF stylesheet, and light/dark Indigo + Coral UI.
 
-| Feature | Model |
-|---|---|
-| Paraphrasing | local fine-tuned T5, `paraphraser-v6` |
-| Meaning check | `all-MiniLM-L6-v2` |
-| Grammar | `vennify/t5-base-grammar-correction` |
-| Synonyms | WordNet candidates ranked by `bert-base-uncased` |
+---
 
-**The paraphraser weights are not in git.** Put them in `models/paraphraser-v6/` or set `PARAPHRASER_MODEL_PATH`. Without them, paraphrasing returns 503 and the other features still work. The other models download on first use.
+## Models (Hosted Free on Hugging Face)
 
-## Run the backend
+| Model | Base | Params | Format & Size | Repo |
+|---|---|---:|---|---|
+| **`paraphraser-v7` Lite** | `google-t5/t5-small` | 60M | `QUInt8` ONNX · **`92.9 MB`** | [`powerkick/openquil-paraphraser-v7-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v7-onnx) |
+| **`paraphraser-v8` Full** | `google/flan-t5-base` | 248M | `QUInt8` ONNX · **`264.2 MB`** | [`powerkick/openquil-paraphraser-v8-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v8-onnx) |
+| **`paraphraser-v8` PyTorch** | `google/flan-t5-base` | 248M | `safetensors` · **`990 MB`** | [`powerkick/openquil-paraphraser-v8`](https://huggingface.co/powerkick/openquil-paraphraser-v8) |
 
-```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt        # lite: Ollama or Groq/Gemini API (fast, no PyTorch)
-# Or for full local T5 + MiniLM + BERT stack:
-# pip install -r requirements-ml.txt
-# python -m nltk.downloader wordnet
-uvicorn main:app --reload      # add --env-file .env to use a .env file
+`paraphraser-v8` was trained exclusively on human-written public datasets (`TaPaCo`, `GLUE MRPC/STS-B/QQP`, `PAWS`, `JFLEG`, `ASSET`, and `WikiAuto`) — 31,744 filtered, source-grouped pairs (`eval_loss = 1.2020`).
+
+### Held-out Benchmark (`eval_v7_vs_v8.json`, 22 sentences, 100% entity preservation on all modes)
+
+| Mode | `v7` Sim → `v8` Sim | `v7` Pass → `v8` Pass | `v7` Ratio → `v8` Ratio |
+|---|---|---|---|
+| `standard` | 0.873 → **0.910** | 77% → **82%** | 1.17 → **0.97** |
+| `fluency` | 0.919 → **0.965** | **86%** → 59% | 1.15 → **0.98** |
+| `formal` | **0.898** → 0.893 | 77% → **96%** | 1.14 → **1.05** |
+| `academic` | 0.878 → **0.908** | 77% → **86%** | 1.23 → 1.31 |
+| `simple` | **0.921** → 0.913 | 73% → **86%** | 1.03 → **0.92** |
+| `creative` | 0.851 → **0.878** | 86% → 86% | 1.31 → **0.96** |
+| `expand` | 0.878 → **0.889** | 82% → **96%** | 1.17 → **1.38** |
+| `shorten` | 0.908 → **0.909** | 82% → **86%** | 1.01 → **0.93** |
+
+---
+
+## Architecture
+
+```text
+Browser (https://openquil.vercel.app)
+ ├── React 19 + Vite (static, $0/mo on Vercel)
+ ├── Web Worker (@huggingface/transformers + onnxruntime-web WASM)
+ │    ├── Downloads QUInt8 ONNX once from Hugging Face Hub (CORS enabled)
+ │    ├── Caches weights permanently in browser storage
+ │    └── Entity guard, grammar-slip filter, freeze words & fluency polish
+ └── Optional local FastAPI backend (backend/) for GPU dev & NLI/MiniLM reranking
 ```
 
-## Run the frontend
+- **Production (Vercel, no env vars required):** Automatically runs in **in-browser mode** (`VITE_ENGINE_MODE=browser` forces it during local preview).
+- **Local Dev (`npm run dev`):** Connects to the optional local FastAPI backend at `http://127.0.0.1:8000` (auto-detects `models/paraphraser-v8` → `v7` → `v6`).
+- **Custom Backend Later:** Set `VITE_API_BASE_URL` on Vercel to point to any self-hosted FastAPI server running `backend/Dockerfile`.
+
+---
+
+## Run Locally
+
+### Frontend (In-Browser or Local Backend)
 
 ```bash
 cd frontend
 npm ci
-npm run dev                    # http://localhost:5173
+npm run dev                  # http://localhost:5173 (connects to local backend if running)
+# Or test production in-browser mode locally:
+# VITE_ENGINE_MODE=browser npm run dev
 ```
 
-Set `VITE_API_BASE_URL` in `frontend/.env` if the backend is not at `http://127.0.0.1:8000`. Set `CORS_ORIGINS` for the backend if the frontend runs on another origin.
-
-## API
-
-| Endpoint | Body | Returns |
-|---|---|---|
-| `GET /` | | status message |
-| `GET /health` | | which models are loaded, load errors, weights found |
-| `POST /paraphrase` | `{text}` (max 1000) | `{original, paraphrased, confident}` |
-| `POST /paraphrase-paragraph` | `{text}` (max 5000) | `{original, paraphrased, sentences}` |
-| `POST /grammar` | `{text}` (max 5000) | `{original, corrected, confident}` |
-| `POST /synonyms` | `{text, word}` | `{word, synonyms}` |
-
-Blank or oversized input returns 422; an unavailable model returns 503.
-
-## Checks
+### Optional Local Backend (FastAPI + PyTorch)
 
 ```bash
-cd backend && pip install -r requirements-dev.txt && pytest
-cd frontend && npm run lint && npm run build
+cd backend
+python -m venv .venv
+source .venv/bin/activate    # Windows: .venv\Scripts\activate
+pip install -r requirements-ml.txt
+python -m nltk.downloader wordnet
+uvicorn main:app --reload
 ```
 
-## Paraphrase options
+Put your trained weights in `models/paraphraser-v8/` (or set `PARAPHRASER_MODEL_PATH` / `HF_MODEL_REPO`).
 
-`/paraphrase` and `/paraphrase-paragraph` accept `mode` (`standard`, `fluency`, `formal`, `academic`, `simple`, `creative`, `expand`, `shorten`), `synonyms_level` (1–3), `freeze_words` (up to 20 terms), and optional `engine` (`auto`, `t5`, `ollama`, `openai_compat`). Each sentence returns up to 3 `alternatives`.
+### Export Your Own Browser ONNX Bundle (CPU-only)
 
-## Pluggable Free Engines (Offline & Online)
+```bash
+python experiments/export_onnx_web.py \
+  --model-dir models/paraphraser-v8 \
+  --out-dir models/paraphraser-v8-onnx-web
+```
 
-Choose your engine in the header dropdown or via `REWRITE_ENGINE` (see `backend/.env.example`):
+`export_onnx_web.py` disables CUDA before importing PyTorch, quantizes encoder/decoder graphs **before** merging KV-cache decoders, and generates `tokenizer.json` for Transformers.js.
 
-| Engine | Runs Where | Best For | Env Vars |
-|---|---|---|---|
-| **`t5`** | Local offline | Your custom fine-tuned `paraphraser-v6` + `vennify` grammar + MiniLM extractive summary | `PARAPHRASER_MODEL_PATH` |
-| **`ollama`** | Local offline (free) | True style-aware `Formal`, `Academic`, `Simple`, `Expand`, `Shorten` + abstractive summary | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` (e.g. `qwen2.5:3b`) |
-| **`openai_compat`** | Online free tier | Fast public hosting using Groq / Gemini / OpenRouter OpenAI-compatible API | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` |
-| **`auto`** *(default)* | Smart fallback | Prefers Cloud API (if key set) → Ollama (if running) → Local T5 | — |
+---
 
-On `t5`, modes only tune sampling and candidate filtering of the single `paraphraser-v6` model, so differences can be subtle; on `ollama` or `openai_compat`, each mode uses a dedicated style instruction prompt. Freeze words protect exact terms across every engine (restoring original casing per occurrence).
+## Checks & Benchmarks
 
-## Free Public Deployment
+```bash
+# Frontend tests, lint & production build
+node --test frontend/src/engine/nlp.test.mjs
+npm --prefix frontend run lint
+npm --prefix frontend run build
 
-- **Option A — All-in-one on Vercel Services (Beta) + Free Groq/Gemini API (Fastest, `<1s` responses):**
-  1. Import `MY-QUILBOT` into **Vercel** (`vercel.json` configures two services: `frontend` Vite + `backend` FastAPI using lightweight `backend/requirements.txt` — no PyTorch!).
-  2. Add Environment Variable **`LLM_API_KEY`** (free key from Groq or Gemini OpenAI-compat; optional `LLM_MODEL` e.g. `openai/gpt-oss-120b` for Groq, or `LLM_BASE_URL` + `LLM_MODEL` for Gemini).
-  3. Deploy! Frontend defaults to `/api` in production builds — zero CORS setup needed.
-- **Option B — Full PyTorch Stack on Hugging Face Spaces + Vercel:**
-  - Deploy `backend/Dockerfile` to **Hugging Face Spaces** (Docker SDK, free 16 GB RAM CPU tier, port `7860`). Set `CORS_ORIGINS` to your Vercel URL, and deploy `frontend/` to Vercel with `VITE_API_BASE_URL` pointing to your Space URL.
-- **Lite local backend (no PyTorch):** `pip install -r backend/requirements-lite.txt` (works with Ollama or Groq/Gemini).
+# Backend tests
+cd backend && pytest
 
-## Other tools
+# Side-by-side ONNX mode benchmark (CPU)
+node experiments/test_onnx_modes.mjs
+```
 
-| Endpoint | Body | Returns |
-|---|---|---|
-| `POST /summarize` | `{text, length: short\|medium\|long, format: paragraph\|bullets, engine?}` (max 20000) | `{summary, original_words, summary_words, mode}` |
-| `GET /capabilities` | | enabled features & provider readiness (also in `/health`) |
+---
 
-`/grammar` also returns `changes`, one `{original, corrected, changed, confident, line}` per sentence or long-sentence chunk.
+## Privacy & Limitations
 
-With `t5`, the summarizer is extractive (MiniLM centroid + MMR picks 20% / 40% / 60% of sentences); with `ollama` or `openai_compat`, it generates an abstractive summary. **Readability & Writing Coach** runs 100% client-side (Flesch score, long sentences `>25` words, passive voice hits, weak/filler words, repeated terms). There is no AI detector.
-
-The editor has a word diff (Compare / Clean), Undo/Redo, `.txt`/`.md`/`.rtf` export, `Print / PDF` stylesheet, `.txt`/`.md` upload, freeze-word chips, and per-sentence alternatives. History keeps the last 20 runs, including your text, in this browser’s `localStorage`; delete entries on shared computers. A restored run shows the result as first returned, without later edits.
+- In browser mode, **your text never leaves your device** — only the one-time public model weights are fetched from Hugging Face.
+- First-time visitors wait for the one-time model download (`~93 MB` Lite or `~264 MB` Full), cached permanently afterward.
+- History stores up to 20 runs locally in `localStorage`; clear entries on shared devices.
+- There is no AI-text detector (OpenQuil focuses on clear, human-controlled rewriting and readability coaching).

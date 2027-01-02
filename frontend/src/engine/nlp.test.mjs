@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import {
   cleanGeneratedText,
   extractiveSummarize,
+  hasGrammarSlip,
   introducesNewEntities,
   joinUnits,
   localSynonyms,
   pickCandidates,
   preservesFrozenWords,
+  preservesNegation,
+  preservesNumbers,
   splitParagraphLines,
 } from "./nlp.js";
 
@@ -66,6 +69,51 @@ test("extractiveSummarize returns concise paragraph or bullets", () => {
   assert.ok(para.summary_words < para.original_words);
   const bullets = extractiveSummarize(doc, "medium", "bullets");
   assert.ok(bullets.summary.includes("• "));
+});
+
+test("hasGrammarSlip catches neural auxiliary, repeat, and punctuation slips", () => {
+  assert.equal(
+    hasGrammarSlip(
+      "Manchester City is preparing for a match.",
+      "Manchester City is has preparing for a match.",
+    ),
+    true,
+  );
+  assert.equal(
+    hasGrammarSlip(
+      "The club is preparing for a match.",
+      "The club is funding a new academy.",
+    ),
+    false,
+  );
+  assert.equal(hasGrammarSlip("The team won.", "The the team won."), true);
+  assert.equal(hasGrammarSlip("She left and stayed.", "She left and but stayed."), true);
+  assert.equal(hasGrammarSlip("Hello world.", "Hello ,. world."), true);
+  assert.equal(hasGrammarSlip("He had had enough.", "He had had enough."), false);
+  assert.equal(hasGrammarSlip("It has funding for research.", "It has funding for research."), false);
+});
+
+test("pickCandidates rejects slipped edits and prefers substantive clean rewrites", () => {
+  const slipped = pickCandidates(
+    "Manchester City is a Premier League club preparing for a key match against Tottenham Hotspur.",
+    [
+      "Manchester City is a Premier League club has preparing for a key match against Tottenham Hotspur.",
+      "Manchester City is a Premier League club getting ready for a key match against Tottenham Hotspur.",
+    ],
+    "standard",
+    2,
+    [],
+  );
+  assert.equal(slipped.confident, true);
+  assert.ok(slipped.paraphrased.includes("getting ready"));
+});
+
+test("preservesNegation and preservesNumbers block polarity flips and dropped years", () => {
+  assert.equal(preservesNegation("The schedule could not be delayed.", "The schedule was delayed."), false);
+  assert.equal(preservesNegation("The schedule could not be delayed.", "There was no delay in the schedule."), true);
+  assert.equal(preservesNegation("Manchester City sits 2nd.", "Manchester City won't play."), false);
+  assert.equal(preservesNumbers("Match on 3 January 2027 in 2026-27.", "Match on 3 January 2027 in 2026-27."), true);
+  assert.equal(preservesNumbers("Match on 3 January 2027.", "Match on January 3rd."), false);
 });
 
 test("localSynonyms handles punctuation and casing", () => {

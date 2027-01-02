@@ -5,9 +5,10 @@ import {
   preloadBrowserModel,
   subscribeBrowserModel,
 } from "./engine/browserClient.js";
+import { MODEL_PRESETS } from "./engine/nlp.js";
 
 export default function Status({ api, browserMode = false }) {
-  const [status, setStatus] = useState(browserMode ? "Load v8" : "Checking…");
+  const [status, setStatus] = useState(browserMode ? "Load" : "Checking…");
   const [tone, setTone] = useState("warn");
   const [browserState, setBrowserState] = useState(getBrowserModelState);
 
@@ -43,25 +44,26 @@ export default function Status({ api, browserMode = false }) {
   }, [browserMode, check]);
 
   if (browserMode) {
-    const { phase, progress, file, error } = browserState;
+    const { phase, progress, file, error, preset } = browserState;
+    const meta = MODEL_PRESETS[preset] || MODEL_PRESETS.v7;
     const pillTone =
       phase === "ready" ? "ready" : phase === "error" ? "offline" : "warn";
     const label =
       phase === "ready"
-        ? "Ready · v8"
+        ? `Ready · ${meta.id}`
         : phase === "loading"
-          ? `Loading v8 · ${progress}%`
+          ? `Loading ${meta.id} · ${progress}%`
           : phase === "error"
-            ? "Retry v8"
-            : "Load v8";
+            ? `Retry ${meta.id}`
+            : `Load ${meta.id}`;
     const title =
       phase === "ready"
-        ? "OpenQuil v8 is loaded in this browser (100% private)"
+        ? `OpenQuil ${meta.label} is cached and ready in this browser (100% private)`
         : phase === "loading"
-          ? `Downloading ${file || "OpenQuil v8"} (${progress}%) — cached after first load`
+          ? `Downloading ${file || meta.label} (${progress}%) — cached after first load`
           : phase === "error"
             ? error || "Failed to load model. Click to retry."
-            : "Click to preload OpenQuil v8 in your browser (downloads once, then cached)";
+            : `Click to load OpenQuil ${meta.label} (${meta.approxSize}, cached once)`;
 
     return (
       <button
