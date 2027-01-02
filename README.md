@@ -52,6 +52,7 @@ OpenQuil is an open-source writing tool inspired by QuillBot. Instead of paying 
 |---|---|---:|---|---|
 | **`paraphraser-v7` Lite** | `google-t5/t5-small` | 60M | `QUInt8` ONNX · **`92.9 MB`** | [`powerkick/openquil-paraphraser-v7-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v7-onnx) |
 | **`paraphraser-v9` Full** | `google/flan-t5-base` | 248M | `QUInt8` ONNX · **`264.2 MB`** | [`powerkick/openquil-paraphraser-v9-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v9-onnx) |
+| **`paraphraser-v9` PyTorch** | `google/flan-t5-base` | 248M | `safetensors` · **`990 MB`** | [`powerkick/openquil-paraphraser-v9`](https://huggingface.co/powerkick/openquil-paraphraser-v9) |
 | **`paraphraser-v8` Full** | `google/flan-t5-base` | 248M | `QUInt8` ONNX · **`264.2 MB`** | [`powerkick/openquil-paraphraser-v8-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v8-onnx) |
 | **`paraphraser-v8` PyTorch** | `google/flan-t5-base` | 248M | `safetensors` · **`990 MB`** | [`powerkick/openquil-paraphraser-v8`](https://huggingface.co/powerkick/openquil-paraphraser-v8) |
 
