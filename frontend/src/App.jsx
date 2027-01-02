@@ -169,6 +169,7 @@ export default function App() {
   const [level, setLevel] = useState(prefs.level ?? 2);
   const [freeze, setFreeze] = useState([]);
   const [polishGrammar, setPolishGrammar] = useState(false);
+  const [semanticCheck, setSemanticCheck] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(null);
   const [length, setLength] = useState(2);
@@ -258,7 +259,14 @@ export default function App() {
   }
 
   const frozen = freeze;
-  const options = { mode: style, synonyms_level: level, freeze_words: frozen, engine: ENGINE, polish_grammar: polishGrammar };
+  const options = {
+    mode: style,
+    synonyms_level: level,
+    freeze_words: frozen,
+    engine: ENGINE,
+    polish_grammar: polishGrammar,
+    ...(USE_BROWSER ? { semantic_check: semanticCheck } : {}),
+  };
   const sentences = !result || mode === "summarize" ? []
     : result.sentences ?? (mode === "grammar" ? result.changes.map((c) => ({ ...c, paraphrased: c.corrected })) : [result]);
   const fixes = mode === "grammar" ? sentences.filter((c) => c.changed) : [];
@@ -597,6 +605,14 @@ export default function App() {
                   <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
                   <span>Polish grammar</span>
                 </label>
+
+                {USE_BROWSER && (
+                  <label className="switch-control" title="Optional ~22 MB MiniLM meaning-similarity reranker (downloaded once)">
+                    <input type="checkbox" checked={semanticCheck} onChange={(e) => setSemanticCheck(e.target.checked)} />
+                    <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
+                    <span>Meaning check</span>
+                  </label>
+                )}
 
                 <div className="freeze-box">
                   <LockIcon width={14} height={14} className="freeze-icon" />

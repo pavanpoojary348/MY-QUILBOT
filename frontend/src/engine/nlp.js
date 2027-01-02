@@ -194,7 +194,56 @@ function properNounRetention(original, candidate) {
   return kept / nouns.size;
 }
 
-export function scoreCandidate(original, candidate, mode, level = 2) {
+export function cosineSimilarity(a, b) {
+  if (!a || !b || a.length !== b.length || !a.length) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom ? dot / denom : 0;
+}
+
+// Split dense >=26-word sentences on safe clause delimiters so T5 preserves facts & entities.
+const CLAUSE_SPLIT_RE = /(;\s+|,\s+(?:and|but|while|because|although|however|yet)\s+)/i;
+
+export function splitLongSentenceIntoClauses(sentence, minWords = 26, minClauseWords = 6) {
+  const clean = (sentence || "").trim();
+  const totalWords = clean ? clean.split(/\s+/).filter(Boolean).length : 0;
+  if (totalWords < minWords) return [{ text: clean, sep: "" }];
+
+  const parts = clean.split(CLAUSE_SPLIT_RE);
+  if (parts.length < 3) return [{ text: clean, sep: "" }];
+
+  const clauses = [];
+  let buf = parts[0];
+  let pendingSep = "";
+  for (let i = 1; i < parts.length; i += 2) {
+    const sep = parts[i];
+    const next = parts[i + 1] ?? "";
+    const bufWords = buf.trim().split(/\s+/).filter(Boolean).length;
+    const nextWords = next.trim().split(/\s+/).filter(Boolean).length;
+    if (bufWords >= minClauseWords && nextWords >= minClauseWords) {
+      clauses.push({ text: buf.trim(), sep: pendingSep });
+      buf = next;
+      pendingSep = sep;
+    } else {
+      buf += sep + next;
+    }
+  }
+  if (buf.trim()) clauses.push({ text: buf.trim(), sep: pendingSep });
+  return clauses.length > 1 ? clauses : [{ text: clean, sep: "" }];
+}
+
+export function joinClauses(clauses) {
+  return clauses.map((c, i) => (i > 0 ? c.sep : "") + c.text).join("").trim();
+}
+
+export function scoreCandidate(original, candidate, mode, level = 2, semanticSim = null) {
   const ov = wordOverlap(original, candidate);
   const changeRatio = wordChangeRatio(original, candidate);
   const nounKeep = properNounRetention(original, candidate);
@@ -214,11 +263,14 @@ export function scoreCandidate(original, candidate, mode, level = 2) {
       ? -0.22
       : 0;
   const entityPenalty = mode === "shorten" ? (nounKeep - 1) * 0.25 : (nounKeep - 1) * 0.65;
-
-  return 0.65 * ovScore + 0.35 * lenScore + changedBonus + entityPenalty;
+  const lexical = 0.65 * ovScore + 0.35 * lenScore + changedBonus + entityPenalty;
+  if (typeof semanticSim === "number") {
+    return 0.55 * semanticSim + 0.45 * lexical;
+  }
+  return lexical;
 }
 
-export function pickCandidates(original, rawCandidates, mode, level = 2, freezeWords = []) {
+export function pickCandidates(original, rawCandidates, mode, level = 2, freezeWords = [], simMap = null) {
   const seen = new Set();
   const valid = [];
   const origNorm = original.trim().toLowerCase();
@@ -235,6 +287,10 @@ export function pickCandidates(original, rawCandidates, mode, level = 2, freezeW
     if (hasGrammarSlip(original, clean)) continue;
     if (mode !== "fluency" && !preservesNegation(original, clean)) continue;
     if (mode !== "fluency" && !preservesNumbers(original, clean)) continue;
+    if (simMap && typeof simMap[clean] === "number") {
+      const minSim = mode === "creative" || mode === "expand" ? 0.58 : 0.68;
+      if (simMap[clean] < minSim) continue;
+    }
     valid.push(clean);
   }
 
@@ -245,7 +301,11 @@ export function pickCandidates(original, rawCandidates, mode, level = 2, freezeW
     return { paraphrased: original.trim(), alternatives: [original.trim()], confident: false };
   }
 
-  pool.sort((a, b) => scoreCandidate(original, b, mode, level) - scoreCandidate(original, a, mode, level));
+  pool.sort(
+    (a, b) =>
+      scoreCandidate(original, b, mode, level, simMap?.[b] ?? null) -
+      scoreCandidate(original, a, mode, level, simMap?.[a] ?? null),
+  );
   return {
     paraphrased: pool[0],
     alternatives: pool.slice(0, 4),

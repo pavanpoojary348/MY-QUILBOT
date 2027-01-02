@@ -21,7 +21,7 @@ jobs:
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
       - name: Compile check
-        run: python -m py_compile providers.py main.py tests/test_providers.py tests/test_api.py ../experiments/v7_utils.py ../experiments/prepare_dataset_v7.py ../experiments/train_model_v7.py ../experiments/run_eval_v7.py ../experiments/export_onnx.py ../experiments/test_v7_pipeline.py
+        run: python -m py_compile providers.py main.py tests/test_providers.py tests/test_api.py ../experiments/v7_utils.py ../experiments/prepare_dataset_v7.py ../experiments/train_model_v7.py ../experiments/run_eval_v7.py ../experiments/export_onnx.py ../experiments/export_onnx_web.py ../experiments/upload_to_hf.py ../experiments/build_synonyms_json.py ../experiments/test_v7_pipeline.py
       - name: Run v7 pipeline unit tests
         run: python -m unittest discover -s ../experiments -p test_v7_pipeline.py -v
       - name: Run pytest
@@ -41,6 +41,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
         run: npm ci
+      - name: Unit tests
+        run: node --test src/engine/nlp.test.mjs
       - name: Lint
         run: npm run lint
       - name: Build

@@ -1,13 +1,12 @@
 <div align="center">
 
-<img src="frontend/public/favicon.svg" alt="OpenQuil logo" width="68" height="68" />
+<img src="frontend/public/og-image.png" alt="OpenQuil — Free, Private AI Writing Studio" width="760" />
 
-# OpenQuil
-
-**Write clearly, freely & privately — \$0/month, no paywall, no third-party AI APIs.**
+<br />
 
 [![Live Demo](https://img.shields.io/badge/Live-openquil.vercel.app-4338ca?style=flat-square)](https://openquil.vercel.app/)
 [![CI](https://img.shields.io/github/actions/workflow/status/pavanpoojary348/OpenQuil/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/pavanpoojary348/OpenQuil/actions)
+[![License](https://img.shields.io/badge/License-Apache_2.0-312e81?style=flat-square)](LICENSE)
 [![Hugging Face v8 ONNX](https://img.shields.io/badge/HF-paraphraser--v8--onnx-f97316?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v8-onnx)
 [![Hugging Face v7 Lite](https://img.shields.io/badge/HF-paraphraser--v7--onnx-6366f1?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v7-onnx)
 
@@ -25,11 +24,17 @@ OpenQuil is an open-source writing studio inspired by QuillBot. Instead of payin
   - **`v8 Full` (~264 MB):** `google/flan-t5-base` (248M) — trained on 100% human-written public datasets.
   - Silently **preloads in the background** as soon as you start typing in Paraphraser or Grammar (and caches permanently in the browser).
 - **Quality & Safety Guards:**
-  - `introducesNewEntities()` protects names, numbers, dates, and acronyms.
+  - `introducesNewEntities()`, **`preservesNegation()`**, and **`preservesNumbers()`** protect names, numbers, dates, and polarity.
+  - **Clause-aware chunking** splits dense 26+ word sentences on safe boundaries so facts stay intact.
+  - **Optional Meaning check (`all-MiniLM-L6-v2` `q8`, `~22 MB`):** opt-in browser-side semantic reranker to reject subtle meaning drift.
   - **Freeze words** keep exact terms untouched.
   - **Grammar-slip filter** rejects awkward outputs (such as auxiliary/participle mismatches, repeated words, or broken punctuation).
   - **Polish grammar toggle** runs a fast greedy `fluency:` pass on the winning rewrite.
 - **Complete Writing Studio:**
+  - **12,000+ Offline WordNet Synonyms** (lazy-loaded `synonyms.json`, instant `<1 ms`, zero external APIs) plus stemming fallback.
+  - **Before → After Readability Metrics Strip** (Flesch delta, word delta, `%` changed).
+  - **Editable Output (`Edit` / `Done`)** and per-sentence **`Restore original`**.
+  - **Installable Offline PWA** (`manifest.webmanifest` + service worker caches the app shell for offline use).
   - **Grammar Checker** (`fluency:` mode with per-sentence Accept / Reject / Accept All).
   - **Summarizer** (instant client-side extractive TF-IDF ranking, paragraph or bullets, Short/Medium/Long).
   - **Readability & Naturalness Coach** (Flesch score, passive voice, filler words, AI clichés, sentence rhythm/burstiness, repeated starters, one-click conciseness fixes).
@@ -134,8 +139,9 @@ node experiments/test_onnx_modes.mjs
 
 ---
 
-## Privacy & Limitations
+## Privacy, License & Limitations
 
+- Licensed under [Apache 2.0](LICENSE).
 - In browser mode, **your text never leaves your device** — only the one-time public model weights are fetched from Hugging Face.
 - First-time visitors wait for the one-time model download (`~93 MB` Lite or `~264 MB` Full), cached permanently afterward.
 - History stores up to 20 runs locally in `localStorage`; clear entries on shared devices.

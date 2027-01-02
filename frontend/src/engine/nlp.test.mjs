@@ -2,15 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cleanGeneratedText,
+  cosineSimilarity,
   extractiveSummarize,
   hasGrammarSlip,
   introducesNewEntities,
+  joinClauses,
   joinUnits,
   localSynonyms,
   pickCandidates,
   preservesFrozenWords,
   preservesNegation,
   preservesNumbers,
+  splitLongSentenceIntoClauses,
   splitParagraphLines,
 } from "./nlp.js";
 
@@ -127,6 +130,35 @@ test("preservesNegation and preservesNumbers block polarity flips and dropped ye
   assert.equal(preservesNegation("Manchester City sits 2nd.", "Manchester City won't play."), false);
   assert.equal(preservesNumbers("Match on 3 January 2027 in 2026-27.", "Match on 3 January 2027 in 2026-27."), true);
   assert.equal(preservesNumbers("Match on 3 January 2027.", "Match on January 3rd."), false);
+});
+
+test("splitLongSentenceIntoClauses chunks dense sentences cleanly", () => {
+  const long =
+    "Manchester City is a Premier League club currently sitting 2nd in the 2026-27 table, managed by Enzo Maresca, and preparing for a key match against Tottenham Hotspur on 3 January 2027.";
+  const clauses = splitLongSentenceIntoClauses(long);
+  assert.ok(clauses.length >= 2);
+  assert.equal(joinClauses(clauses), long);
+
+  const short = "The team finished early.";
+  assert.equal(splitLongSentenceIntoClauses(short).length, 1);
+});
+
+test("cosineSimilarity and simMap filter meaning drift", () => {
+  assert.equal(Math.round(cosineSimilarity([1, 0], [1, 0]) * 100), 100);
+  assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
+  const res = pickCandidates(
+    "The team finished early.",
+    ["The group completed the project ahead of time.", "Dogs bark loudly at night."],
+    "standard",
+    2,
+    [],
+    {
+      "The group completed the project ahead of time.": 0.89,
+      "Dogs bark loudly at night.": 0.12,
+    },
+  );
+  assert.equal(res.confident, true);
+  assert.equal(res.paraphrased, "The group completed the project ahead of time.");
 });
 
 test("localSynonyms handles punctuation and casing", () => {

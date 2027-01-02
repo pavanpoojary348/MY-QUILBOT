@@ -3,20 +3,57 @@ import {
   MODE_PREFIXES,
   MODEL_PRESETS,
   cleanGeneratedText,
+  cosineSimilarity,
   hasGrammarSlip,
   introducesNewEntities,
+  joinClauses,
   joinUnits,
   pickCandidates,
   preservesFrozenWords,
   preservesNegation,
   preservesNumbers,
+  splitLongSentenceIntoClauses,
   splitParagraphLines,
 } from "./nlp.js";
 
 const DEFAULT_MODEL_ID = MODEL_PRESETS.v7.repo;
+const EMBEDDER_MODEL_ID = "Xenova/all-MiniLM-L6-v2";
 
 let pipePromise = null;
 let loadedModelId = null;
+let embedderPromise = null;
+
+async function getEmbedder(progressCb) {
+  if (embedderPromise) return embedderPromise;
+  embedderPromise = pipeline("feature-extraction", EMBEDDER_MODEL_ID, {
+    dtype: "q8",
+    device: "wasm",
+    progress_callback: progressCb,
+  }).catch((err) => {
+    embedderPromise = null;
+    throw err;
+  });
+  return embedderPromise;
+}
+
+async function computeSimMap(original, rawCandidates, progressCb) {
+  const unique = [...new Set(rawCandidates.map((c) => cleanGeneratedText(c)).filter(Boolean))];
+  if (!unique.length) return null;
+  try {
+    const emb = await getEmbedder(progressCb);
+    const out = await emb([original, ...unique], { pooling: "mean", normalize: true });
+    const rows = out.tolist();
+    const origVec = rows[0];
+    const map = {};
+    unique.forEach((text, i) => {
+      map[text] = cosineSimilarity(origVec, rows[i + 1]);
+    });
+    return map;
+  } catch {
+    // Fail open if embedding model cannot load (e.g. offline first time).
+    return null;
+  }
+}
 
 async function getPipeline(modelId, progressCb) {
   if (pipePromise && loadedModelId === modelId) return pipePromise;
@@ -89,7 +126,7 @@ async function polishCandidate(gen, original, candidate, freezeWords) {
   return polished;
 }
 
-async function paraphraseSentence(
+async function paraphraseSingleUnit(
   gen,
   text,
   mode,
@@ -99,6 +136,8 @@ async function paraphraseSentence(
   useGreedy = false,
   polishGrammar = false,
   avoid = "",
+  semanticCheck = false,
+  progressCb = null,
 ) {
   const prefix = MODE_PREFIXES[mode] ?? MODE_PREFIXES.standard;
   const cleanOriginal = text.trim();
@@ -115,7 +154,11 @@ async function paraphraseSentence(
     if (sampledOut?.[0]?.generated_text) raw.push(sampledOut[0].generated_text);
   }
 
-  const picked = pickCandidates(cleanOriginal, raw, mode, level, freezeWords);
+  const simMap = semanticCheck && mode !== "fluency"
+    ? await computeSimMap(cleanOriginal, raw, progressCb)
+    : null;
+
+  const picked = pickCandidates(cleanOriginal, raw, mode, level, freezeWords, simMap);
 
   // If the user clicked Re-phrase sentence, prefer a fresh rewrite over the current one.
   if (avoid && picked.alternatives?.length > 1) {
@@ -141,6 +184,72 @@ async function paraphraseSentence(
     mode,
     engine: "t5",
   };
+}
+
+async function paraphraseSentence(
+  gen,
+  text,
+  mode,
+  level,
+  freezeWords,
+  sampleRuns = 3,
+  useGreedy = false,
+  polishGrammar = false,
+  avoid = "",
+  semanticCheck = false,
+  progressCb = null,
+) {
+  const cleanOriginal = text.trim();
+  // Clause-aware rewriting for dense >=26-word sentences (preserves facts & entities cleanly).
+  if (mode !== "fluency" && mode !== "shorten" && mode !== "expand") {
+    const clauses = splitLongSentenceIntoClauses(cleanOriginal);
+    if (clauses.length > 1) {
+      const rewrittenClauses = [];
+      let anyChanged = false;
+      for (const c of clauses) {
+        const res = await paraphraseSingleUnit(
+          gen,
+          c.text,
+          mode,
+          level,
+          freezeWords.filter((f) => c.text.toLowerCase().includes(f.toLowerCase())),
+          Math.min(2, Math.max(1, sampleRuns)),
+          useGreedy,
+          polishGrammar,
+          "",
+          semanticCheck,
+          progressCb,
+        );
+        if (res.confident) anyChanged = true;
+        rewrittenClauses.push({ text: res.paraphrased, sep: c.sep });
+      }
+      const joined = cleanGeneratedText(joinClauses(rewrittenClauses));
+      if (joined && preservesNumbers(cleanOriginal, joined) && preservesNegation(cleanOriginal, joined)) {
+        return {
+          original: cleanOriginal,
+          paraphrased: joined,
+          alternatives: [joined],
+          confident: anyChanged && joined.toLowerCase() !== cleanOriginal.toLowerCase(),
+          mode,
+          engine: "t5",
+        };
+      }
+    }
+  }
+
+  return paraphraseSingleUnit(
+    gen,
+    cleanOriginal,
+    mode,
+    level,
+    freezeWords,
+    sampleRuns,
+    useGreedy,
+    polishGrammar,
+    avoid,
+    semanticCheck,
+    progressCb,
+  );
 }
 
 self.addEventListener("message", async (event) => {
@@ -173,6 +282,8 @@ self.addEventListener("message", async (event) => {
         false,
         Boolean(payload.polish_grammar),
         payload.avoid || "",
+        Boolean(payload.semantic_check),
+        postProgress,
       );
       self.postMessage({ id, type: "result", data: res });
       return;
@@ -196,6 +307,9 @@ self.addEventListener("message", async (event) => {
           2,
           false,
           Boolean(payload.polish_grammar),
+          "",
+          Boolean(payload.semantic_check),
+          postProgress,
         );
         sentences.push({ ...r, line: units[i].line });
       }
