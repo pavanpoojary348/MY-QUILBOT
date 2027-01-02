@@ -14,6 +14,10 @@
 
 OpenQuil is an open-source writing studio inspired by QuillBot. Instead of paying for a cloud GPU server or wrapping a third-party LLM API, OpenQuil runs **custom fine-tuned T5 models directly inside the visitor's browser** using **Transformers.js + quantized ONNX (`QUInt8`)** — so it stays **100% free, serverless, and private** (your text never leaves your browser).
 
+<div align="center">
+  <img src="frontend/public/demo.gif" alt="OpenQuil live walkthrough — Paraphraser, Compare diff, WordNet synonyms, Grammar checker, Readability Coach, and dark mode" width="840" />
+</div>
+
 ---
 
 ## Features
