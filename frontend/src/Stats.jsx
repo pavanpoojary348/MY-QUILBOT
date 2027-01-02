@@ -8,6 +8,7 @@ import {
   applyPhraseReplacement,
   findAiCliches,
   findConciseSuggestions,
+  fleschScore,
   repeatedSentenceStarters,
   sentenceBurstiness,
   splitSentences,
@@ -25,8 +26,6 @@ const ADJECTIVE_PARTICIPLES = new Set([
 ]);
 const PASSIVE_RE = /\b(?:am|is|are|was|were|be|been|being)\s+(?:[a-z]+ed|broken|built|chosen|cut|done|drawn|driven|eaten|forgotten|found|given|grown|held|hidden|hit|kept|known|left|lost|made|met|paid|proven|put|read|ridden|risen|said|seen|sent|set|shaken|shown|sold|spent|spoken|stolen|sworn|taken|taught|thought|thrown|told|torn|understood|worn|woven|written)\b/gi;
 
-// English syllable estimate from vowel groups.
-const syllables = (w) => Math.max(1, (w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").match(/[aeiouy]{1,2}/g) || []).length);
 const minutes = (n, wpm) => `${Math.floor(n / wpm)}m ${Math.round(((n % wpm) / wpm) * 60)}s`;
 
 function ReadabilityGauge({ score, label }) {
@@ -77,7 +76,7 @@ export default function Stats({ text, onSendToParaphrase, onReplaceText }) {
   const n = list.length;
   const rawSentences = splitSentences(text);
   const sentences = rawSentences.length;
-  const score = n && sentences ? Math.round(206.835 - 1.015 * (n / sentences) - 84.6 * (list.reduce((sum, w) => sum + syllables(w), 0) / n)) : null;
+  const score = fleschScore(text);
   const readabilityLabel = score === null ? "Waiting for text" : LABELS.find(([min]) => score >= min)[1];
 
   const counts = {};

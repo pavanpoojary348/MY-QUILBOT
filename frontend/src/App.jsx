@@ -23,7 +23,7 @@ import {
   UploadIcon,
 } from "./components/Icons.jsx";
 import { markChanges } from "./utils/diff.js";
-import { buildRtf, wordChangePercent } from "./utils/text.js";
+import { buildRtf, fleschScore, wordChangePercent } from "./utils/text.js";
 import {
   browserPost,
   getBrowserModelState,
@@ -175,6 +175,7 @@ export default function App() {
   const [format, setFormat] = useState("paragraph");
   const limit = mode === "summarize" || mode === "stats" ? 20000 : LIMIT;
   const [compare, setCompare] = useState(false);
+  const [editingOutput, setEditingOutput] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState(loadHistory);
   const [stack, setStack] = useState({ past: [], future: [] });
@@ -253,6 +254,7 @@ export default function App() {
     setPicker(null);
     setLoading(false);
     setBusy(null);
+    setEditingOutput(false);
   }
 
   const frozen = freeze;
@@ -716,12 +718,31 @@ export default function App() {
                   <div className="pane-title-group">
                     <span className="pane-title">Output</span>
                   </div>
-                  {result && (mode === "paraphrase" || mode === "grammar") && (
-                    <div className="seg-toggle" role="group" aria-label="Diff view">
-                      <button aria-pressed={!compare} onClick={() => setCompare(false)}>Clean</button>
-                      <button aria-pressed={compare} onClick={() => setCompare(true)}>Compare</button>
-                    </div>
-                  )}
+                  <div className="output-header-controls">
+                    {output && !loading && (
+                      <button
+                        className="btn-ghost edit-toggle"
+                        aria-pressed={editingOutput}
+                        onClick={() => {
+                          if (!editingOutput) {
+                            edit();
+                            lookup.current++;
+                            setPicker(null);
+                          }
+                          setEditingOutput((v) => !v);
+                        }}
+                        title={editingOutput ? "Finish editing output" : "Edit output text directly"}
+                      >
+                        {editingOutput ? "Done" : "Edit"}
+                      </button>
+                    )}
+                    {result && !editingOutput && (mode === "paraphrase" || mode === "grammar") && (
+                      <div className="seg-toggle" role="group" aria-label="Diff view">
+                        <button aria-pressed={!compare} onClick={() => setCompare(false)}>Clean</button>
+                        <button aria-pressed={compare} onClick={() => setCompare(true)}>Compare</button>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="output">
@@ -772,6 +793,13 @@ export default function App() {
                         </small>
                       )}
                     </div>
+                  ) : editingOutput ? (
+                    <textarea
+                      className="output output-editor"
+                      value={output}
+                      aria-label="Editable output text"
+                      onChange={(e) => setOutput(e.target.value)}
+                    />
                   ) : (
                     <div className="output-text">
                       {tokens.map((t, i) => {
@@ -828,6 +856,34 @@ export default function App() {
                     )}
                   </div>
                 )}
+
+                {result && !loading && (mode === "paraphrase" || mode === "grammar") && (() => {
+                  const beforeWords = words(result.original);
+                  const afterWords = words(output);
+                  const wordDelta = afterWords - beforeWords;
+                  const pctChanged = wordChangePercent(result.original, output);
+                  const beforeFlesch = fleschScore(result.original);
+                  const afterFlesch = fleschScore(output);
+                  const fleschDelta =
+                    beforeFlesch !== null && afterFlesch !== null ? afterFlesch - beforeFlesch : null;
+                  return (
+                    <div className="metrics-strip" aria-label="Rewrite metrics">
+                      {fleschDelta !== null && (
+                        <span className={`metric-chip${fleschDelta > 0 ? " is-better" : ""}`}>
+                          Readability <b>{beforeFlesch} → {afterFlesch}</b>
+                          {fleschDelta !== 0 && ` (${fleschDelta > 0 ? "+" : ""}${fleschDelta})`}
+                        </span>
+                      )}
+                      <span className="metric-chip">
+                        Words <b>{beforeWords} → {afterWords}</b>
+                        {wordDelta !== 0 && ` (${wordDelta > 0 ? "+" : ""}${wordDelta})`}
+                      </span>
+                      <span className="metric-chip">
+                        <b>{pctChanged}%</b> changed
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="pane-footer">
                   <span className="pane-meta">
@@ -935,6 +991,11 @@ export default function App() {
                       {s.alternatives?.length > 1 && (
                         <button className="btn-soft" onClick={() => cycle(i)}>
                           Next alternative ({s.alternatives.indexOf(s.paraphrased) + 1}/{s.alternatives.length})
+                        </button>
+                      )}
+                      {changed && (
+                        <button className="btn-ghost" onClick={() => setSentence(i, { ...s, paraphrased: s.original })}>
+                          Restore original
                         </button>
                       )}
                       <button className="btn-ghost" onClick={() => rephrase(i)} disabled={busy !== null}>

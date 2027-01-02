@@ -140,3 +140,19 @@ export function repeatedSentenceStarters(sentences) {
     .sort((a, b) => b[1] - a[1]);
 }
 
+// English syllable estimate from vowel groups (shared with Stats.jsx & readability badge).
+export function countSyllables(word) {
+  return Math.max(
+    1,
+    ((word || "").replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").match(/[aeiouy]{1,2}/g) || []).length,
+  );
+}
+
+export function fleschScore(text) {
+  const list = (text || "").toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) ?? [];
+  const sentences = splitSentences(text).length;
+  if (!list.length || !sentences) return null;
+  const totalSyllables = list.reduce((sum, w) => sum + countSyllables(w), 0);
+  return Math.round(206.835 - 1.015 * (list.length / sentences) - 84.6 * (totalSyllables / list.length));
+}
+

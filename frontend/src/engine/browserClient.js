@@ -224,12 +224,68 @@ export function triggerBackgroundPreload() {
   preloadBrowserModel().catch(() => {});
 }
 
+let synDictPromise = null;
+let synDictCache = null;
+
+async function loadSynonymDictionary() {
+  if (synDictCache) return synDictCache;
+  if (synDictPromise) return synDictPromise;
+  synDictPromise = fetch("/synonyms.json")
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((data) => {
+      synDictCache = data && typeof data === "object" ? data : {};
+      return synDictCache;
+    })
+    .catch(() => {
+      synDictPromise = null;
+      return {};
+    });
+  return synDictPromise;
+}
+
+function wordLookupKeys(word) {
+  const keys = [word];
+  if (word.endsWith("ies") && word.length > 4) keys.push(`${word.slice(0, -3)}y`);
+  if (word.endsWith("es") && word.length > 4) keys.push(word.slice(0, -2));
+  if (word.endsWith("s") && word.length > 3) keys.push(word.slice(0, -1));
+  if (word.endsWith("ed") && word.length > 4) {
+    keys.push(word.slice(0, -2), word.slice(0, -1));
+  }
+  if (word.endsWith("ing") && word.length > 5) {
+    keys.push(word.slice(0, -3), `${word.slice(0, -3)}e`);
+  }
+  return keys;
+}
+
+async function lookupOfflineSynonyms(word) {
+  const key = (word || "").toLowerCase().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
+  if (!key) return [];
+  const dict = await loadSynonymDictionary();
+  const candidates = wordLookupKeys(key);
+  const fromWordNet = [];
+  for (const k of candidates) {
+    if (Array.isArray(dict[k])) fromWordNet.push(...dict[k]);
+    if (fromWordNet.length >= 6) break;
+  }
+  const fromMini = localSynonyms(key);
+  const seen = new Set();
+  const merged = [];
+  for (const s of [...fromMini, ...fromWordNet]) {
+    const clean = String(s || "").trim().toLowerCase();
+    if (!clean || clean === key || seen.has(clean)) continue;
+    seen.add(clean);
+    merged.push(clean);
+    if (merged.length >= 8) break;
+  }
+  return merged;
+}
+
 export async function browserPost(path, body) {
   if (path === "/summarize") {
     return extractiveSummarize(body.text, body.length, body.format);
   }
   if (path === "/synonyms") {
-    return { synonyms: localSynonyms(body.word) };
+    return { synonyms: await lookupOfflineSynonyms(body.word) };
   }
   if (path === "/paraphrase") {
     return callWorker("paraphrase", body);
