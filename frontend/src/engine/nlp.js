@@ -178,8 +178,8 @@ export function preservesDiscourse(original, candidate) {
   // Reject if pure contrast became pure causation (or vice versa).
   if (oContrast && !oCause && cCause && !cContrast) return false;
   if (oCause && !oContrast && cContrast && !cCause) return false;
-  // Reject dropping a contrast marker entirely on a short/medium sentence.
-  if (oContrast && !cContrast && !cCause) return false;
+  // Reject dropping a contrast/concession marker (even when a cause clause is also present).
+  if (oContrast && !cContrast) return false;
   return true;
 }
 

@@ -186,6 +186,13 @@ test("preservesDiscourse rejects contrast-to-cause inversions", () => {
   );
   assert.equal(
     preservesDiscourse(
+      "Despite the heavy rain, the team continued the match because the schedule was tight.",
+      "The team continued the match because the schedule was tight.",
+    ),
+    false,
+  );
+  assert.equal(
+    preservesDiscourse(
       "The team left early because the storm arrived.",
       "The team left early although the storm arrived.",
     ),
