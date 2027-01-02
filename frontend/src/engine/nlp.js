@@ -112,18 +112,18 @@ export const MODEL_PRESETS = {
     approxSize: "~93 MB",
     description: "Fast first download (~93 MB, 60M params)",
   },
-  v8: {
-    id: "v8",
-    label: "v8 Full",
+  v9: {
+    id: "v9",
+    label: "v9 Full",
     shortLabel: "Full",
-    repo: "powerkick/openquil-paraphraser-v8-onnx",
+    repo: "powerkick/openquil-paraphraser-v9-onnx",
     approxSize: "~264 MB",
-    description: "Best quality, pure-human data (~264 MB, 248M params)",
+    description: "Best quality, strict pure-human v9 data (~264 MB, 248M params)",
   },
 };
 
 export function normalizeModelPreset(key) {
-  return key === "v8" ? "v8" : "v7";
+  return key === "v9" || key === "v8" ? "v9" : "v7";
 }
 
 const BAD_AUX_ING_RE =
@@ -413,7 +413,7 @@ export function extractiveSummarize(text, length = "medium", format = "paragraph
   };
 }
 
-// Compact offline synonym map for instant clicks; users also get v8 sentence alternatives.
+// Compact offline synonym map for instant clicks; users also get v9/v7 sentence alternatives.
 const MINI_THESAURUS = {
   happy: ["glad", "pleased", "cheerful", "content", "delighted"],
   sad: ["unhappy", "sorrowful", "downcast", "gloomy", "upset"],

@@ -27,12 +27,12 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def resolve_model_path():
-    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/), else v8 -> v7 -> v6."""
+    """PARAPHRASER_MODEL_PATH (relative values resolve against backend/), else v9 -> v8 -> v7 -> v6."""
     configured = os.getenv("PARAPHRASER_MODEL_PATH")
     if configured:
         path = Path(configured).expanduser()
         return (path if path.is_absolute() else BASE_DIR / path).resolve()
-    for folder in ("../models/paraphraser-v8", "../models/paraphraser-v7"):
+    for folder in ("../models/paraphraser-v9", "../models/paraphraser-v8", "../models/paraphraser-v7"):
         candidate = (BASE_DIR / folder).resolve()
         if candidate.is_dir():
             return candidate
@@ -132,7 +132,7 @@ def _load_paraphraser():
         repo_id = _hf_model_repo()
         if not repo_id:
             raise FileNotFoundError(
-                f"weights not found at {MODEL_PATH}. Place paraphraser-v8/v6 there, "
+                f"weights not found at {MODEL_PATH}. Place paraphraser-v9/v8/v7/v6 there, "
                 "set PARAPHRASER_MODEL_PATH, or set HF_MODEL_REPO."
             )
         MODEL_PATH = _download_hf_model(repo_id)

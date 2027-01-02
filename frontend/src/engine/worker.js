@@ -59,7 +59,7 @@ async function computeSimMap(original, rawCandidates, progressCb) {
 async function getPipeline(modelId, progressCb) {
   if (pipePromise && loadedModelId === modelId) return pipePromise;
 
-  // Release the previous model cleanly when toggling Lite (v7) <-> Full (v8).
+  // Release the previous model cleanly when toggling Lite (v7) <-> Full (v9).
   if (pipePromise && loadedModelId !== modelId) {
     const previous = pipePromise;
     pipePromise = null;

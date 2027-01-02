@@ -40,11 +40,16 @@ def main() -> None:
     parser.add_argument("--warmup-ratio", type=float, default=0.06)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--version", type=int, default=7)
+    parser.add_argument("--meta-base-model", type=str, default=None, help="Clean base model name recorded in my_quilbot_meta.json.")
+    parser.add_argument("--label-smoothing", type=float, default=0.0, help="Label smoothing factor (e.g. 0.05 for v9).")
+    parser.add_argument("--lr-scheduler", type=str, default="linear", help="LR scheduler type (linear, cosine, etc.).")
     parser.add_argument("--optim", type=str, default="adamw_torch", help="Optimizer (use adafactor to fit flan-t5-base in 4 GB VRAM).")
     parser.add_argument("--grad-checkpointing", action="store_true", help="Save VRAM when fine-tuning flan-t5-base on 4 GB GPUs.")
     parser.add_argument("--fp16", action="store_true", help="Force fp16 on non-bf16 GPUs (T5 can produce NaN loss in fp16).")
     args = parser.parse_args()
 
+    import shutil
+    import tempfile
     import torch
     from datasets import load_from_disk
     from transformers import (
@@ -57,8 +62,25 @@ def main() -> None:
     )
 
     dataset = load_from_disk(args.data_dir)
-    tokenizer = T5Tokenizer.from_pretrained(args.base_model)
-    model = T5ForConditionalGeneration.from_pretrained(args.base_model)
+
+    # Copy local models from non-ASCII Windows paths (e.g. "Tài liệu") so SentencePiece C++ loads cleanly.
+    model_src = args.base_model
+    temp_model_dir = None
+    local_candidate = Path(args.base_model)
+    if local_candidate.is_dir():
+        try:
+            str(local_candidate.resolve()).encode("ascii")
+        except UnicodeEncodeError:
+            temp_model_dir = tempfile.TemporaryDirectory(prefix="openquil_train_src_")
+            dst = Path(temp_model_dir.name) / "model"
+            shutil.copytree(local_candidate, dst)
+            model_src = str(dst)
+            print(f"Copied base model to ASCII temp path: {model_src}")
+
+    tokenizer = T5Tokenizer.from_pretrained(model_src)
+    model = T5ForConditionalGeneration.from_pretrained(model_src)
+    if temp_model_dir is not None:
+        temp_model_dir.cleanup()
     if args.grad_checkpointing:
         model.config.use_cache = False
         model.gradient_checkpointing_enable()
@@ -90,6 +112,8 @@ def main() -> None:
         gradient_accumulation_steps=args.grad_accum,
         num_train_epochs=args.epochs,
         learning_rate=args.lr,
+        lr_scheduler_type=args.lr_scheduler,
+        label_smoothing_factor=args.label_smoothing,
         weight_decay=args.weight_decay,
         warmup_ratio=args.warmup_ratio,
         optim=args.optim,
@@ -122,7 +146,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(out_dir))
     tokenizer.save_pretrained(str(out_dir))
-    meta_path = write_model_meta(out_dir, base_model=args.base_model, version=args.version)
+    meta_base = args.meta_base_model or args.base_model
+    meta_path = write_model_meta(out_dir, base_model=meta_base, version=args.version)
 
     print(f"\nSaved model + tokenizer to {out_dir}")
     print(f"Wrote mode-prefix metadata to {meta_path}")

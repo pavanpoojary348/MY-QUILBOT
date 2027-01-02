@@ -151,7 +151,7 @@ function ensureWorker() {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    // Ignore stale updates if the user switched between Lite (v7) and Full (v8).
+    // Ignore stale updates if the user switched between Lite (v7) and Full (v9).
     const isCurrent = entry.preset === activePreset;
     if (type === "loaded") {
       if (isCurrent) {

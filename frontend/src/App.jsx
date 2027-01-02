@@ -561,7 +561,7 @@ export default function App() {
             </button>
             {USE_BROWSER && (
               <div className="seg-toggle model-switch" role="group" aria-label="OpenQuil model size">
-                {["v7", "v8"].map((key) => (
+                {["v7", "v9"].map((key) => (
                   <button
                     key={key}
                     aria-pressed={modelState.preset === key}

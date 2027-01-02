@@ -7,7 +7,7 @@
 [![Live Demo](https://img.shields.io/badge/Live-openquil.vercel.app-4338ca?style=flat-square)](https://openquil.vercel.app/)
 [![CI](https://img.shields.io/github/actions/workflow/status/pavanpoojary348/OpenQuil/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/pavanpoojary348/OpenQuil/actions)
 [![License](https://img.shields.io/badge/License-Apache_2.0-312e81?style=flat-square)](LICENSE)
-[![Hugging Face v8 ONNX](https://img.shields.io/badge/HF-paraphraser--v8--onnx-f97316?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v8-onnx)
+[![Hugging Face v9 ONNX](https://img.shields.io/badge/HF-paraphraser--v9--onnx-f97316?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v9-onnx)
 [![Hugging Face v7 Lite](https://img.shields.io/badge/HF-paraphraser--v7--onnx-6366f1?style=flat-square)](https://huggingface.co/powerkick/openquil-paraphraser-v7-onnx)
 
 </div>
@@ -25,7 +25,7 @@ OpenQuil is an open-source writing tool inspired by QuillBot. Instead of paying 
 - **8 Paraphrase Modes:** `Standard`, `Fluency`, `Formal`, `Academic`, `Simple`, `Creative`, `Expand`, and `Shorten` — all powered by dedicated fine-tuned mode prefixes.
 - **Lite / Full Model Toggle (In-Browser):**
   - **`v7 Lite` (~93 MB):** `google-t5/t5-small` (60M) — fast first visit, loads in ~1.8s once cached.
-  - **`v8 Full` (~264 MB):** `google/flan-t5-base` (248M) — trained on 100% human-written public datasets.
+  - **`v9 Full` (~264 MB):** `google/flan-t5-base` (248M) — continued from `v8` on **43,448 strictly filtered 100% human-written pairs** (`80,545` noisy pairs removed, `3,489` prioritized `JFLEG` grammar corrections, `100%` pass rate on `academic`!).
   - Silently **preloads in the background** as soon as you start typing in Paraphraser or Grammar (and caches permanently in the browser).
 - **Quality & Safety Guards:**
   - `introducesNewEntities()`, **`preservesNegation()`**, and **`preservesNumbers()`** protect names, numbers, dates, and polarity.
@@ -51,23 +51,24 @@ OpenQuil is an open-source writing tool inspired by QuillBot. Instead of paying 
 | Model | Base | Params | Format & Size | Repo |
 |---|---|---:|---|---|
 | **`paraphraser-v7` Lite** | `google-t5/t5-small` | 60M | `QUInt8` ONNX · **`92.9 MB`** | [`powerkick/openquil-paraphraser-v7-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v7-onnx) |
+| **`paraphraser-v9` Full** | `google/flan-t5-base` | 248M | `QUInt8` ONNX · **`264.2 MB`** | [`powerkick/openquil-paraphraser-v9-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v9-onnx) |
 | **`paraphraser-v8` Full** | `google/flan-t5-base` | 248M | `QUInt8` ONNX · **`264.2 MB`** | [`powerkick/openquil-paraphraser-v8-onnx`](https://huggingface.co/powerkick/openquil-paraphraser-v8-onnx) |
 | **`paraphraser-v8` PyTorch** | `google/flan-t5-base` | 248M | `safetensors` · **`990 MB`** | [`powerkick/openquil-paraphraser-v8`](https://huggingface.co/powerkick/openquil-paraphraser-v8) |
 
-`paraphraser-v8` was trained exclusively on human-written public datasets (`TaPaCo`, `GLUE MRPC/STS-B/QQP`, `PAWS`, `JFLEG`, `ASSET`, and `WikiAuto`) — 31,744 filtered, source-grouped pairs (`eval_loss = 1.2020`).
+`paraphraser-v9` continued fine-tuning from `v8` on 43,448 strictly filtered human-written pairs (`TaPaCo`, `GLUE MRPC/STS-B/QQP`, `PAWS`, `JFLEG` prioritized, `ASSET`, and `WikiAuto`) with training-time negation, discourse, number, proper-noun, entity, and grammar-slip filters (`80,545` noisy pairs removed).
 
-### Held-out Benchmark (`eval_v7_vs_v8.json`, 22 sentences, 100% entity preservation on all modes)
+### Held-out Benchmark (`eval_v8_vs_v9.json`, 22 sentences, 100% entity preservation on all modes)
 
-| Mode | `v7` Sim → `v8` Sim | `v7` Pass → `v8` Pass | `v7` Ratio → `v8` Ratio |
-|---|---|---|---|
-| `standard` | 0.873 → **0.910** | 77% → **82%** | 1.17 → **0.97** |
-| `fluency` | 0.919 → **0.965** | **86%** → 59% | 1.15 → **0.98** |
-| `formal` | **0.898** → 0.893 | 77% → **96%** | 1.14 → **1.05** |
-| `academic` | 0.878 → **0.908** | 77% → **86%** | 1.23 → 1.31 |
-| `simple` | **0.921** → 0.913 | 73% → **86%** | 1.03 → **0.92** |
-| `creative` | 0.851 → **0.878** | 86% → 86% | 1.31 → **0.96** |
-| `expand` | 0.878 → **0.889** | 82% → **96%** | 1.17 → **1.38** |
-| `shorten` | 0.908 → **0.909** | 82% → **86%** | 1.01 → **0.93** |
+| Mode | `v8` Pass → `v9` Pass | `v8` Div → `v9` Div | `v8` Uniq → `v9` Uniq | `v8` Lat → `v9` Lat |
+|---|---|---|---|---|
+| `academic` | 86% → **100%** | 0.535 → **0.602** | 4.8 → **5.4/8** | 346ms → 371ms |
+| `formal` | 77% → **86%** | 0.482 → **0.523** | 3.9 → **4.9/8** | 325ms → 329ms |
+| `simple` | 82% → **91%** | 0.416 → **0.521** | 3.3 → **4.4/8** | 288ms → 288ms |
+| `standard` | 86% → 86% | 0.495 → **0.530** | 5.0 → **5.4/8** | 443ms → **333ms** |
+| `creative` | 96% → 96% | 0.591 → **0.632** | 7.3 → 7.3/8 | 344ms → 378ms |
+| `expand` | **96%** → 86% | **0.555** → 0.513 | 5.5 → **5.8/8** | 415ms → 439ms |
+| `shorten` | **91%** → 82% | **0.487** → 0.472 | **4.5** → 4.3/8 | 292ms → **277ms** |
+| `fluency` | **68%** → 64% | **0.380** → 0.346 | 2.6 → 2.6/8 | 300ms → **287ms** |
 
 ---
 
