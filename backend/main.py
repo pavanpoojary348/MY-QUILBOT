@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -42,7 +43,19 @@ def resolve_model_path():
 MODEL_PATH = resolve_model_path()
 GRAMMAR_MODEL_PATH = "vennify/t5-base-grammar-correction"
 NLI_MODEL_PATH = os.getenv("NLI_MODEL_PATH") or "cross-encoder/nli-deberta-v3-xsmall"
-NLI_CONTRADICTION_THRESHOLD = float(os.getenv("NLI_CONTRADICTION_THRESHOLD") or "0.60")
+def _parse_threshold(raw, default=0.60):
+    if not raw or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return default
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        return default
+    return value
+
+
+NLI_CONTRADICTION_THRESHOLD = _parse_threshold(os.getenv("NLI_CONTRADICTION_THRESHOLD"))
 
 
 # ============================================================

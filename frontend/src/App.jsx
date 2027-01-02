@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Stats from "./Stats.jsx";
 import History from "./History.jsx";
 import Status from "./Status.jsx";
@@ -145,10 +145,24 @@ const words = (t) => {
 const parts = (token) => token.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u).slice(1);
 
 const HISTORY_KEY = "quillbot-history";
+const VALID_TOOLS = new Set(TABS.map(([key]) => key));
 function loadHistory() {
   try {
     const saved = JSON.parse(localStorage.getItem(HISTORY_KEY));
-    return Array.isArray(saved) ? saved : [];
+    if (!Array.isArray(saved)) return [];
+    return saved
+      .filter(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          typeof item.id === "number" &&
+          VALID_TOOLS.has(item.mode) &&
+          typeof item.input === "string" &&
+          typeof item.output === "string" &&
+          item.result &&
+          typeof item.result === "object",
+      )
+      .slice(0, 20);
   } catch {
     return [];
   }
@@ -286,7 +300,10 @@ export default function App() {
 
   function setSentence(i, sentence) {
     const range = spans(output, sentences)[i];
-    if (!range || range[0] === -1) return;
+    if (!range || range[0] === -1) {
+      setToast("Output was edited manually — run again to update sentence options.");
+      return;
+    }
     edit();
     const [start, end] = range;
     setOutput(output.slice(0, start) + sentence.paraphrased + output.slice(end));
@@ -398,7 +415,10 @@ export default function App() {
   }
 
   const tokens = output.split(/(\s+)/);
-  const marks = compare && result && (mode === "paraphrase" || mode === "grammar") ? markChanges(result.original, output) : null;
+  const marks = useMemo(
+    () => (compare && result && (mode === "paraphrase" || mode === "grammar") ? markChanges(result.original, output) : null),
+    [compare, result, mode, output],
+  );
   let wordIndex = 0;
 
   async function openSynonyms(index) {
@@ -420,7 +440,7 @@ export default function App() {
       start--;
     }
     let end = index;
-    while (end < tokens.length - 1 && !/[.!?]$/.test(tokens[end])) end++;
+    while (end < tokens.length - 1 && !/[.!?]$/.test(tokens[end]) && !tokens[end + 1].includes("\n")) end++;
     const id = ++lookup.current;
     setPicker({ index, word, options: null });
     try {

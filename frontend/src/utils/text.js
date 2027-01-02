@@ -130,7 +130,7 @@ export function sentenceBurstiness(sentences) {
 }
 
 export function repeatedSentenceStarters(sentences) {
-  const counts = {};
+  const counts = Object.create(null);
   for (const s of sentences || []) {
     const first = (s.match(/^\s*([\p{L}]+)/u)?.[1] || "").toLowerCase();
     if (first.length >= 2) counts[first] = (counts[first] || 0) + 1;

@@ -79,8 +79,8 @@ export default function Stats({ text, onSendToParaphrase, onReplaceText }) {
   const score = fleschScore(text);
   const readabilityLabel = score === null ? "Waiting for text" : LABELS.find(([min]) => score >= min)[1];
 
-  const counts = {};
-  const fillerCounts = {};
+  const counts = Object.create(null);
+  const fillerCounts = Object.create(null);
   list.forEach((w) => {
     if (FILLERS.has(w)) fillerCounts[w] = (fillerCounts[w] || 0) + 1;
     if (w.length > 1 && !STOP.has(w)) counts[w] = (counts[w] || 0) + 1;

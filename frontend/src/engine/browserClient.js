@@ -183,6 +183,14 @@ function ensureWorker() {
   });
   worker.addEventListener("error", (err) => {
     const msg = err.message || "Browser worker crashed.";
+    try {
+      worker?.terminate();
+    } catch {
+      // ignore terminate errors
+    }
+    worker = null;
+    preloadStartedFor = null;
+    fileProgress.clear();
     modelState = { phase: "error", progress: 0, file: "", error: msg, preset: activePreset, cached: modelState.cached };
     emit();
     for (const [, entry] of pending) entry.reject(new Error(msg));
@@ -264,7 +272,7 @@ async function lookupOfflineSynonyms(word) {
   const candidates = wordLookupKeys(key);
   const fromWordNet = [];
   for (const k of candidates) {
-    if (Array.isArray(dict[k])) fromWordNet.push(...dict[k]);
+    if (Object.hasOwn(dict, k) && Array.isArray(dict[k])) fromWordNet.push(...dict[k]);
     if (fromWordNet.length >= 6) break;
   }
   const fromMini = localSynonyms(key);

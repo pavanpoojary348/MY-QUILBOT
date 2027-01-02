@@ -1,4 +1,5 @@
-const CACHE_NAME = "openquil-shell-v1";
+const CACHE_NAME = "openquil-shell-v2";
+const NETWORK_FIRST_PATHS = new Set(["/synonyms.json", "/manifest.webmanifest", "/favicon.svg"]);
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -37,8 +38,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          if (res.ok && res.type === "basic") {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match("/index.html")),
@@ -46,7 +49,23 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first for hashed JS/CSS/WASM, icons, and synonyms.json.
+  // Network-first for mutable unhashed assets so dictionary/manifest updates arrive cleanly.
+  if (NETWORK_FIRST_PATHS.has(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((res) => {
+          if (res.ok && res.type === "basic") {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(request)),
+    );
+    return;
+  }
+
+  // Cache-first for hashed JS/CSS/WASM and icons.
   event.respondWith(
     caches.match(request).then(
       (cached) =>

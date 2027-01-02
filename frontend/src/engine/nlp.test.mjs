@@ -17,6 +17,8 @@ import {
   splitLongSentenceIntoClauses,
   splitParagraphLines,
 } from "./nlp.js";
+import { diffWords } from "../utils/diff.js";
+import { repeatedSentenceStarters } from "../utils/text.js";
 
 test("cleanGeneratedText removes stray artifacts and preserves valid parens", () => {
   assert.equal(cleanGeneratedText("Hello (]) world () [] ."), "Hello world.");
@@ -204,7 +206,37 @@ test("preservesDiscourse rejects contrast-to-cause inversions", () => {
   );
 });
 
-test("localSynonyms handles punctuation and casing", () => {
+test("localSynonyms handles punctuation, casing, and Object.prototype keys", () => {
   assert.ok(localSynonyms("Happy!").includes("glad"));
   assert.deepEqual(localSynonyms("zzznonexistent"), []);
+  assert.deepEqual(localSynonyms("constructor"), []);
+  assert.deepEqual(localSynonyms("toString"), []);
+  assert.deepEqual(localSynonyms("__proto__"), []);
+});
+
+test("repeatedSentenceStarters ignores Object.prototype keys", () => {
+  const starters = repeatedSentenceStarters([
+    "Constructor builds objects.",
+    "Constructor initializes fields.",
+    "Constructor returns an instance.",
+    "ToString prints text.",
+  ]);
+  assert.deepEqual(starters, [["constructor", 3]]);
+});
+
+test("diffWords handles common prefix/suffix and large inputs safely", () => {
+  const ops = diffWords("The quick brown fox jumps.", "The fast brown fox jumps.");
+  assert.deepEqual(ops, [
+    { type: "equal", text: "The" },
+    { type: "delete", text: "quick" },
+    { type: "insert", text: "fast" },
+    { type: "equal", text: "brown" },
+    { type: "equal", text: "fox" },
+    { type: "equal", text: "jumps." },
+  ]);
+  const bigA = Array.from({ length: 1500 }, (_, i) => `a${i}`).join(" ");
+  const bigB = Array.from({ length: 1500 }, (_, i) => `b${i}`).join(" ");
+  const bigOps = diffWords(bigA, bigB);
+  assert.equal(bigOps.filter((o) => o.type === "delete").length, 1500);
+  assert.equal(bigOps.filter((o) => o.type === "insert").length, 1500);
 });

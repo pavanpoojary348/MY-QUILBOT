@@ -241,6 +241,8 @@ async function paraphraseSentence(
       const joined = cleanGeneratedText(joinClauses(rewrittenClauses));
       if (
         joined &&
+        preservesFrozenWords(joined, freezeWords) &&
+        !hasGrammarSlip(cleanOriginal, joined) &&
         preservesNumbers(cleanOriginal, joined) &&
         preservesNegation(cleanOriginal, joined) &&
         preservesDiscourse(cleanOriginal, joined)
@@ -298,7 +300,7 @@ self.addEventListener("message", async (event) => {
         const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const re = new RegExp(`\\b${escaped}\\b`, "i");
         const substituted = candidates.map((syn) =>
-          re.test(text) ? text.replace(re, syn) : `${text} ${syn}`,
+          re.test(text) ? text.replace(re, () => syn) : `${text} ${syn}`,
         );
         const out = await emb([text, ...substituted], { pooling: "mean", normalize: true });
         const rows = out.tolist();

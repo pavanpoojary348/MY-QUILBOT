@@ -465,5 +465,5 @@ const MINI_THESAURUS = {
 
 export function localSynonyms(word) {
   const key = (word || "").toLowerCase().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
-  return MINI_THESAURUS[key] ?? [];
+  return Object.hasOwn(MINI_THESAURUS, key) ? MINI_THESAURUS[key] : [];
 }
