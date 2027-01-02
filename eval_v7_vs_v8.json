@@ -1,0 +1,478 @@
+[
+  {
+    "model": "models\\paraphraser-v7",
+    "mode_prefixes": true,
+    "modes": {
+      "standard": {
+        "mean_similarity": 0.873,
+        "mean_lexical_diversity": 0.568,
+        "mean_length_ratio": 1.173,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.773,
+        "mean_distinct_candidates": 5.59,
+        "mean_latency_ms": 524.7,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am enjoying getting a new job and am pleased to find it.",
+            "sim": 0.732,
+            "ratio": 1.3
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is excellent today.",
+            "sim": 0.914,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She enjoyed reading books at weekends.",
+            "sim": 0.901,
+            "ratio": 0.86
+          }
+        ]
+      },
+      "fluency": {
+        "mean_similarity": 0.919,
+        "mean_lexical_diversity": 0.517,
+        "mean_length_ratio": 1.149,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.864,
+        "mean_distinct_candidates": 4.73,
+        "mean_latency_ms": 355.6,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am extremely happy because I was looking for a job.",
+            "sim": 0.863,
+            "ratio": 1.1
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is a bit pleasant today.",
+            "sim": 0.923,
+            "ratio": 1.17
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She has an interest in reading books on weekends.",
+            "sim": 0.961,
+            "ratio": 1.29
+          }
+        ]
+      },
+      "formal": {
+        "mean_similarity": 0.898,
+        "mean_lexical_diversity": 0.521,
+        "mean_length_ratio": 1.137,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.773,
+        "mean_distinct_candidates": 6.23,
+        "mean_latency_ms": 391.2,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "The acquisition of a new job resulted in me being very happy.",
+            "sim": 0.827,
+            "ratio": 1.2
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is quite favourable today.",
+            "sim": 0.843,
+            "ratio": 1.0
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She enjoys reading books on weekends.",
+            "sim": 0.965,
+            "ratio": 0.86
+          }
+        ]
+      },
+      "academic": {
+        "mean_similarity": 0.878,
+        "mean_lexical_diversity": 0.595,
+        "mean_length_ratio": 1.226,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.773,
+        "mean_distinct_candidates": 6.55,
+        "mean_latency_ms": 410.9,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "After obtaining a new job, I am feeling a lot of joy.",
+            "sim": 0.802,
+            "ratio": 1.2
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "Today's weather is excellent.",
+            "sim": 0.884,
+            "ratio": 0.67
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She enjoys reading books during weekends.",
+            "sim": 0.955,
+            "ratio": 0.86
+          }
+        ]
+      },
+      "simple": {
+        "mean_similarity": 0.921,
+        "mean_lexical_diversity": 0.43,
+        "mean_length_ratio": 1.029,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.727,
+        "mean_distinct_candidates": 4.0,
+        "mean_latency_ms": 315.8,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am feeling happy because I got a job.",
+            "sim": 0.866,
+            "ratio": 0.9
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is beautiful today.",
+            "sim": 0.863,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She loves reading books on weekends.",
+            "sim": 0.965,
+            "ratio": 0.86
+          }
+        ]
+      },
+      "creative": {
+        "mean_similarity": 0.851,
+        "mean_lexical_diversity": 0.67,
+        "mean_length_ratio": 1.312,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.864,
+        "mean_distinct_candidates": 6.77,
+        "mean_latency_ms": 395.3,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "My new job has brought me happiness.",
+            "sim": 0.842,
+            "ratio": 0.7
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "Today's weather is beautiful.",
+            "sim": 0.842,
+            "ratio": 0.67
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She is avidly reading books on weekends.",
+            "sim": 0.955,
+            "ratio": 1.0
+          }
+        ]
+      },
+      "expand": {
+        "mean_similarity": 0.878,
+        "mean_lexical_diversity": 0.589,
+        "mean_length_ratio": 1.171,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.818,
+        "mean_distinct_candidates": 5.82,
+        "mean_latency_ms": 315.9,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "My new job has created a positive feeling of happiness.",
+            "sim": 0.803,
+            "ratio": 1.0
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is well-observed today.",
+            "sim": 0.811,
+            "ratio": 1.0
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She enjoys reading books on weekends.",
+            "sim": 0.965,
+            "ratio": 0.86
+          }
+        ]
+      },
+      "shorten": {
+        "mean_similarity": 0.908,
+        "mean_lexical_diversity": 0.502,
+        "mean_length_ratio": 1.01,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.818,
+        "mean_distinct_candidates": 4.91,
+        "mean_latency_ms": 240.2,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am very happy after finding a new job.",
+            "sim": 0.942,
+            "ratio": 0.9
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is good.",
+            "sim": 0.826,
+            "ratio": 0.67
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She loves reading books on weekends.",
+            "sim": 0.965,
+            "ratio": 0.86
+          }
+        ]
+      }
+    }
+  },
+  {
+    "model": "models\\paraphraser-v8",
+    "mode_prefixes": true,
+    "modes": {
+      "standard": {
+        "mean_similarity": 0.91,
+        "mean_lexical_diversity": 0.463,
+        "mean_length_ratio": 0.967,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.818,
+        "mean_distinct_candidates": 4.68,
+        "mean_latency_ms": 417.5,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I'm happy for getting a new job.",
+            "sim": 0.868,
+            "ratio": 0.7
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is good today.",
+            "sim": 0.929,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She reads many books on weekends.",
+            "sim": 0.944,
+            "ratio": 0.86
+          }
+        ]
+      },
+      "fluency": {
+        "mean_similarity": 0.965,
+        "mean_lexical_diversity": 0.28,
+        "mean_length_ratio": 0.984,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.591,
+        "mean_distinct_candidates": 2.14,
+        "mean_latency_ms": 351.5,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am very happy because I got a new job.",
+            "sim": 1.0,
+            "ratio": 1.0
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "Today's weather is very nice.",
+            "sim": 0.965,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She reads books on weekends.",
+            "sim": 0.963,
+            "ratio": 0.71
+          }
+        ]
+      },
+      "formal": {
+        "mean_similarity": 0.893,
+        "mean_lexical_diversity": 0.591,
+        "mean_length_ratio": 1.046,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.955,
+        "mean_distinct_candidates": 4.45,
+        "mean_latency_ms": 421.8,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I'm very happy to get my new job.",
+            "sim": 0.886,
+            "ratio": 0.8
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "Today's weather is pleasant.",
+            "sim": 0.894,
+            "ratio": 0.67
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She reads a lot of books on weekends.",
+            "sim": 0.943,
+            "ratio": 1.14
+          }
+        ]
+      },
+      "academic": {
+        "mean_similarity": 0.908,
+        "mean_lexical_diversity": 0.501,
+        "mean_length_ratio": 1.307,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.864,
+        "mean_distinct_candidates": 5.14,
+        "mean_latency_ms": 474.4,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I'm very happy for my new job.",
+            "sim": 0.916,
+            "ratio": 0.7
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is beautiful today.",
+            "sim": 0.863,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She reads a lot of books at weekends.",
+            "sim": 0.943,
+            "ratio": 1.14
+          }
+        ]
+      },
+      "simple": {
+        "mean_similarity": 0.913,
+        "mean_lexical_diversity": 0.489,
+        "mean_length_ratio": 0.918,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.864,
+        "mean_distinct_candidates": 3.32,
+        "mean_latency_ms": 322.6,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I was happy because I got a new job.",
+            "sim": 0.937,
+            "ratio": 0.9
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather is beautiful today.",
+            "sim": 0.863,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She reads on weekends.",
+            "sim": 0.891,
+            "ratio": 0.57
+          }
+        ]
+      },
+      "creative": {
+        "mean_similarity": 0.878,
+        "mean_lexical_diversity": 0.602,
+        "mean_length_ratio": 0.958,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.864,
+        "mean_distinct_candidates": 7.27,
+        "mean_latency_ms": 403.1,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I was happy about my job.",
+            "sim": 0.847,
+            "ratio": 0.6
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "We have beautiful weather today.",
+            "sim": 0.854,
+            "ratio": 0.83
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She reads when she gets home on weekends.",
+            "sim": 0.836,
+            "ratio": 1.14
+          }
+        ]
+      },
+      "expand": {
+        "mean_similarity": 0.889,
+        "mean_lexical_diversity": 0.612,
+        "mean_length_ratio": 1.375,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.955,
+        "mean_distinct_candidates": 5.59,
+        "mean_latency_ms": 462.2,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am very happy that I found my new job.",
+            "sim": 0.922,
+            "ratio": 1.0
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "The weather was very good today.",
+            "sim": 0.879,
+            "ratio": 1.0
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She likes reading fiction during the weekend.",
+            "sim": 0.866,
+            "ratio": 1.0
+          }
+        ]
+      },
+      "shorten": {
+        "mean_similarity": 0.909,
+        "mean_lexical_diversity": 0.472,
+        "mean_length_ratio": 0.925,
+        "entity_preserved_rate": 1.0,
+        "pass_rate": 0.864,
+        "mean_distinct_candidates": 3.73,
+        "mean_latency_ms": 318.9,
+        "samples": [
+          {
+            "original": "I am very happy because I got a new job.",
+            "output": "I am happy because I have new job.",
+            "sim": 0.959,
+            "ratio": 0.8
+          },
+          {
+            "original": "The weather is very nice today.",
+            "output": "Weather is good today.",
+            "sim": 0.917,
+            "ratio": 0.67
+          },
+          {
+            "original": "She likes to read books on weekends.",
+            "output": "She likes reading books.",
+            "sim": 0.818,
+            "ratio": 0.57
+          }
+        ]
+      }
+    }
+  }
+]
