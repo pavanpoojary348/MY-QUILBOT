@@ -44,26 +44,38 @@ export default function Status({ api, browserMode = false }) {
   }, [browserMode, check]);
 
   if (browserMode) {
-    const { phase, progress, file, error, preset } = browserState;
+    const { phase, progress, file, error, preset, cached } = browserState;
     const meta = MODEL_PRESETS[preset] || MODEL_PRESETS.v7;
     const pillTone =
-      phase === "ready" ? "ready" : phase === "error" ? "offline" : "warn";
+      phase === "ready" || (phase === "idle" && cached)
+        ? "ready"
+        : phase === "error"
+          ? "offline"
+          : "warn";
     const label =
       phase === "ready"
         ? `Ready · ${meta.id}`
         : phase === "loading"
-          ? `Loading ${meta.id} · ${progress}%`
+          ? cached
+            ? `Loading ${meta.id}…`
+            : `Loading ${meta.id} · ${progress}%`
           : phase === "error"
             ? `Retry ${meta.id}`
-            : `Load ${meta.id}`;
+            : cached
+              ? `Cached · ${meta.id}`
+              : `Load ${meta.id}`;
     const title =
       phase === "ready"
-        ? `OpenQuil ${meta.label} is cached and ready in this browser (100% private)`
+        ? `OpenQuil ${meta.label} is loaded in this browser (100% private)`
         : phase === "loading"
-          ? `Downloading ${file || meta.label} (${progress}%) — cached after first load`
+          ? cached
+            ? `Warming OpenQuil ${meta.label} from browser cache`
+            : `Downloading ${file || meta.label} (${progress}%) — cached after first load`
           : phase === "error"
             ? error || "Failed to load model. Click to retry."
-            : `Click to load OpenQuil ${meta.label} (${meta.approxSize}, cached once)`;
+            : cached
+              ? `OpenQuil ${meta.label} is already cached in this browser — click to warm it up`
+              : `Click to load OpenQuil ${meta.label} (${meta.approxSize}, cached once)`;
 
     return (
       <button

@@ -45,11 +45,22 @@ const SAMPLES = {
   summarize: "Artificial intelligence is transforming education by helping students learn at their own pace. Adaptive platforms analyze where a learner struggles and offer targeted practice immediately. Teachers also save hours on routine grading, allowing them to spend more time mentoring students one-on-one. However, responsible adoption requires clear academic integrity guidelines, equitable access to devices, and careful attention to student privacy.",
   stats: "In today's fast-paced world, it is important to note that in order to make a decision, teams must take into consideration a large number of factors. Furthermore, the proposal was reviewed by the leadership team. Additionally, the plan was approved by the board due to the fact that it saves money.",
 };
-const STARTERS = [
-  ["Project update", "The team finished the project ahead of schedule. Everyone was happy with the final results."],
-  ["Wikipedia bio", "Born in Ranchi, Dhoni made his first-class debut for Bihar in 1999. He made his debut for the Indian cricket team in 2004."],
-  ["Academic line", "Despite the heavy rain, the team decided to continue the match because the tournament schedule could not be delayed."],
-];
+const STARTERS = {
+  paraphrase: [
+    ["Project update", "The team finished the project ahead of schedule. Everyone was happy with the final results."],
+    ["Wikipedia bio", "Born in Ranchi, Dhoni made his first-class debut for Bihar in 1999. He made his debut for the Indian cricket team in 2004."],
+    ["Academic line", "Despite the heavy rain, the team decided to continue the match because the tournament schedule could not be delayed."],
+  ],
+  grammar: [
+    ["Subject–verb fix", "she go to school every days. He dont likes the new teacher."],
+    ["Past tense fix", "Yesterday I buyed a new laptop and it work very good."],
+    ["Capitalization", "my friend ravi live in mumbai and love cricket."],
+  ],
+  summarize: [
+    ["AI in education", SAMPLES.summarize],
+    ["Remote work note", "Remote work offers flexibility and cuts down daily commute times for employees. Companies can hire talented people from anywhere without requiring relocation. However, distributed teams must communicate clearly to avoid isolation and misunderstandings. Regular check-ins, written documentation, and shared goals keep everyone aligned."],
+  ],
+};
 
 async function post(path, body) {
   if (USE_BROWSER) return browserPost(path, body);
@@ -127,7 +138,10 @@ function preserveCase(original, replacement) {
   return replacement;
 }
 
-const words = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
+const words = (t) => {
+  const cleaned = (t || "").replace(/^•\s*/gm, "").trim();
+  return cleaned ? cleaned.split(/\s+/).filter(Boolean).length : 0;
+};
 const parts = (token) => token.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u).slice(1);
 
 const HISTORY_KEY = "quillbot-history";
@@ -251,7 +265,7 @@ export default function App() {
     edit();
     let text = "";
     const next = sentences.map((c, i) => {
-      text += (i ? "\n".repeat(c.line - sentences[i - 1].line) || " " : "") + c.corrected;
+      text += (i ? "\n".repeat(Math.max(0, c.line - sentences[i - 1].line)) || " " : "") + c.corrected;
       return { ...c, paraphrased: c.corrected };
     });
     setOutput(text);
@@ -285,7 +299,7 @@ export default function App() {
       const data = await post("/paraphrase", {
         text: sentences[i].original,
         ...options,
-        ...(USE_BROWSER ? { forceSample: true } : {}),
+        ...(USE_BROWSER ? { forceSample: true, avoid: sentences[i].paraphrased } : {}),
       });
       if (id !== run.current) return;
       if (data.confident) setSentence(i, data);
@@ -744,7 +758,7 @@ export default function App() {
                       <strong>Ready when you are</strong>
                       <p>Write on the left or try a quick starter below:</p>
                       <div className="starter-chips">
-                        {STARTERS.map(([label, sample]) => (
+                        {(STARTERS[mode] ?? STARTERS.paraphrase).map(([label, sample]) => (
                           <button key={label} className="starter-chip" onClick={() => change(sample)}>
                             {label} →
                           </button>
@@ -752,9 +766,9 @@ export default function App() {
                       </div>
                       {USE_BROWSER && modelState.phase !== "ready" && (
                         <small className="browser-note">
-                          Runs 100% privately in your browser via OpenQuil{" "}
-                          {MODEL_PRESETS[modelState.preset]?.label || "v7 Lite"} (
-                          {MODEL_PRESETS[modelState.preset]?.approxSize || "~65 MB"} once, then cached).
+                          {modelState.cached
+                            ? `OpenQuil ${MODEL_PRESETS[modelState.preset]?.label || MODEL_PRESETS.v7.label} is already cached in this browser — loads in seconds with no download.`
+                            : `Runs 100% privately in your browser via OpenQuil ${MODEL_PRESETS[modelState.preset]?.label || MODEL_PRESETS.v7.label} (${MODEL_PRESETS[modelState.preset]?.approxSize || MODEL_PRESETS.v7.approxSize} once, then cached).`}
                         </small>
                       )}
                     </div>
@@ -763,13 +777,18 @@ export default function App() {
                       {tokens.map((t, i) => {
                         if (/^\s*$/.test(t)) return t;
                         const k = wordIndex++;
+                        const isWord = Boolean(parts(t)[1]);
                         return (
                           <span key={i}>
                             {marks?.removed[k] && <><del>{marks.removed[k]}</del> </>}
-                            <button
-                              className={`word${picker?.index === i ? " is-selected" : ""}${marks?.added.has(k) ? " added" : ""}`}
-                              onClick={() => openSynonyms(i)}
-                            >{t}</button>
+                            {isWord ? (
+                              <button
+                                className={`word${picker?.index === i ? " is-selected" : ""}${marks?.added.has(k) ? " added" : ""}`}
+                                onClick={() => openSynonyms(i)}
+                              >{t}</button>
+                            ) : (
+                              <span>{t}</span>
+                            )}
                           </span>
                         );
                       })}
@@ -851,7 +870,7 @@ export default function App() {
                 {mode === "summarize" && result && (
                   <p className="result-note">
                     {result.original_words} words → <b>{result.summary_words} words</b>
-                    {" "}({Math.max(0, Math.round((1 - result.summary_words / result.original_words) * 100))}% shorter · {result.mode})
+                    {" "}({result.original_words ? Math.max(0, Math.round((1 - result.summary_words / result.original_words) * 100)) : 0}% shorter · {result.mode})
                   </p>
                 )}
               </section>

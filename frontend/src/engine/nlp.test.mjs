@@ -69,6 +69,19 @@ test("extractiveSummarize returns concise paragraph or bullets", () => {
   assert.ok(para.summary_words < para.original_words);
   const bullets = extractiveSummarize(doc, "medium", "bullets");
   assert.ok(bullets.summary.includes("• "));
+  // Bullet glyph must not inflate summary_words.
+  const actualBulletWords = bullets.summary.replace(/^•\s*/gm, "").trim().split(/\s+/).length;
+  assert.equal(bullets.summary_words, actualBulletWords);
+});
+
+test("extractiveSummarize prioritizes topic sentence for short summaries", () => {
+  const doc =
+    "Artificial intelligence is transforming education by helping students learn at their own pace. " +
+    "Adaptive platforms analyze where a learner struggles and offer targeted practice immediately. " +
+    "Teachers also save hours on routine grading, allowing them to spend more time mentoring students one-on-one. " +
+    "However, responsible adoption requires clear academic integrity guidelines, equitable access to devices, and careful attention to student privacy.";
+  const shortSum = extractiveSummarize(doc, "short", "paragraph");
+  assert.ok(shortSum.summary.startsWith("Artificial intelligence is transforming education"));
 });
 
 test("hasGrammarSlip catches neural auxiliary, repeat, and punctuation slips", () => {

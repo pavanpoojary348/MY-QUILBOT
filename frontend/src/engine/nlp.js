@@ -279,17 +279,21 @@ export function joinUnits(items) {
   return out;
 }
 
+function countWordsNoBullets(text) {
+  const cleaned = (text || "").replace(/^•\s*/gm, "").trim();
+  return cleaned ? cleaned.split(/\s+/).filter(Boolean).length : 0;
+}
+
 // Fast, zero-dependency extractive summarizer (runs privately in browser in <5ms).
 export function extractiveSummarize(text, length = "medium", format = "paragraph") {
   const sentences = splitSentences(text);
-  const allWords = (text || "").trim().split(/\s+/).filter(Boolean);
-  const origWords = allWords.length;
+  const origWords = countWordsNoBullets(text);
   if (sentences.length <= 1) {
     const out = format === "bullets" && sentences.length ? `• ${sentences[0]}` : (text || "").trim();
     return {
       summary: out,
       original_words: origWords,
-      summary_words: out.trim() ? out.trim().split(/\s+/).length : 0,
+      summary_words: countWordsNoBullets(out),
       mode: "extractive · browser",
     };
   }
@@ -310,7 +314,7 @@ export function extractiveSummarize(text, length = "medium", format = "paragraph
     const contentScore = words.length
       ? words.reduce((sum, w) => sum + (freq.get(w) || 0) / maxFreq, 0) / Math.sqrt(words.length)
       : 0;
-    const positionBoost = idx === 0 ? 0.22 : idx === sentences.length - 1 ? 0.08 : 0;
+    const positionBoost = idx === 0 ? 0.45 : idx === sentences.length - 1 ? 0.08 : 0;
     return { idx, text: s, score: contentScore + positionBoost };
   });
 
@@ -324,7 +328,7 @@ export function extractiveSummarize(text, length = "medium", format = "paragraph
   return {
     summary,
     original_words: origWords,
-    summary_words: summary.trim() ? summary.trim().split(/\s+/).length : 0,
+    summary_words: countWordsNoBullets(summary),
     mode: "extractive · browser",
   };
 }

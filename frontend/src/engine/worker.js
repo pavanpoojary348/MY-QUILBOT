@@ -98,6 +98,7 @@ async function paraphraseSentence(
   sampleRuns = 3,
   useGreedy = false,
   polishGrammar = false,
+  avoid = "",
 ) {
   const prefix = MODE_PREFIXES[mode] ?? MODE_PREFIXES.standard;
   const cleanOriginal = text.trim();
@@ -115,6 +116,15 @@ async function paraphraseSentence(
   }
 
   const picked = pickCandidates(cleanOriginal, raw, mode, level, freezeWords);
+
+  // If the user clicked Re-phrase sentence, prefer a fresh rewrite over the current one.
+  if (avoid && picked.alternatives?.length > 1) {
+    const avoidNorm = avoid.trim().toLowerCase();
+    if (picked.paraphrased.trim().toLowerCase() === avoidNorm) {
+      const fresh = picked.alternatives.find((a) => a.trim().toLowerCase() !== avoidNorm);
+      if (fresh) picked.paraphrased = fresh;
+    }
+  }
 
   // Wire up the "Polish grammar" toggle: run a fast greedy fluency pass on the winner.
   if (polishGrammar && mode !== "fluency" && picked.confident) {
@@ -162,6 +172,7 @@ self.addEventListener("message", async (event) => {
         3,
         false,
         Boolean(payload.polish_grammar),
+        payload.avoid || "",
       );
       self.postMessage({ id, type: "result", data: res });
       return;
@@ -215,7 +226,7 @@ self.addEventListener("message", async (event) => {
         const r = await paraphraseSentence(gen, units[i].text, "fluency", 1, [], 0, true, false);
         const orig = units[i].text.trim();
         const corr = r.paraphrased.trim();
-        const changed = corr.toLowerCase() !== orig.toLowerCase();
+        const changed = corr !== orig;
         changes.push({
           original: orig,
           corrected: corr,

@@ -34,11 +34,31 @@ let modelState = {
   file: "",
   error: "",
   preset: activePreset,
+  cached: false,
 };
 
 function emit() {
   for (const fn of listeners) fn({ ...modelState });
 }
+
+async function checkCachedPreset(presetKey) {
+  if (typeof caches === "undefined") return;
+  try {
+    const cache = await caches.open("transformers-cache");
+    const keys = await cache.keys();
+    const repo = OVERRIDE_REPO || MODEL_PRESETS[presetKey].repo;
+    const hasEncoder = keys.some((r) => r.url.includes(repo) && r.url.includes("encoder_model_quantized.onnx"));
+    const hasDecoder = keys.some((r) => r.url.includes(repo) && r.url.includes("decoder_model_merged_quantized.onnx"));
+    if (presetKey === activePreset && modelState.phase === "idle") {
+      modelState = { ...modelState, cached: hasEncoder && hasDecoder };
+      emit();
+    }
+  } catch {
+    // Cache Storage unavailable (e.g. restricted private window)
+  }
+}
+
+checkCachedPreset(activePreset);
 
 export function getBrowserModelState() {
   return { ...modelState };
@@ -67,12 +87,16 @@ export function setBrowserModelPreset(presetKey) {
     file: "",
     error: "",
     preset: next,
+    cached: false,
   };
   emit();
+  checkCachedPreset(next);
 }
 
-function updateProgress(info) {
+function updateProgress(id, info) {
   if (!info) return;
+  const entry = pending.get(id);
+  if (entry && entry.preset !== activePreset) return;
   if (info.status === "running") {
     modelState = {
       ...modelState,
@@ -80,6 +104,7 @@ function updateProgress(info) {
       progress: 100,
       file: info.total ? `Sentence ${info.done + 1}/${info.total}` : "",
       preset: activePreset,
+      cached: true,
     };
     emit();
     return;
@@ -99,6 +124,7 @@ function updateProgress(info) {
     }
     const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : modelState.progress;
     modelState = {
+      ...modelState,
       phase: "loading",
       progress: pct,
       file: info.file ? info.file.split("/").pop() : MODEL_PRESETS[activePreset].label,
@@ -108,7 +134,7 @@ function updateProgress(info) {
     emit();
   } else if (info.status === "ready") {
     fileProgress.clear();
-    modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset };
+    modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset, cached: true };
     emit();
   }
 }
@@ -119,7 +145,7 @@ function ensureWorker() {
   worker.addEventListener("message", (event) => {
     const { id, type, info, data, error } = event.data || {};
     if (type === "progress") {
-      updateProgress(info);
+      updateProgress(id, info);
       return;
     }
     const entry = pending.get(id);
@@ -130,13 +156,13 @@ function ensureWorker() {
     if (type === "loaded") {
       if (isCurrent) {
         fileProgress.clear();
-        modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset };
+        modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset, cached: true };
         emit();
       }
       entry.resolve(data ?? true);
     } else if (type === "result") {
       if (isCurrent) {
-        modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset };
+        modelState = { phase: "ready", progress: 100, file: "", error: "", preset: activePreset, cached: true };
         emit();
       }
       entry.resolve(data);
@@ -148,6 +174,7 @@ function ensureWorker() {
           file: "",
           error: error || "Model failed to load.",
           preset: activePreset,
+          cached: modelState.cached,
         };
         emit();
       }
@@ -156,7 +183,7 @@ function ensureWorker() {
   });
   worker.addEventListener("error", (err) => {
     const msg = err.message || "Browser worker crashed.";
-    modelState = { phase: "error", progress: 0, file: "", error: msg, preset: activePreset };
+    modelState = { phase: "error", progress: 0, file: "", error: msg, preset: activePreset, cached: modelState.cached };
     emit();
     for (const [, entry] of pending) entry.reject(new Error(msg));
     pending.clear();
@@ -181,9 +208,10 @@ export async function preloadBrowserModel() {
     modelState = {
       phase: "loading",
       progress: 0,
-      file: "Starting…",
+      file: modelState.cached ? "Loading from cache…" : "Starting…",
       error: "",
       preset: activePreset,
+      cached: modelState.cached,
     };
     emit();
   }
