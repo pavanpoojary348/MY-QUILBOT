@@ -10,6 +10,7 @@ import {
   joinUnits,
   localSynonyms,
   pickCandidates,
+  preservesDiscourse,
   preservesFrozenWords,
   preservesNegation,
   preservesNumbers,
@@ -159,6 +160,41 @@ test("cosineSimilarity and simMap filter meaning drift", () => {
   );
   assert.equal(res.confident, true);
   assert.equal(res.paraphrased, "The group completed the project ahead of time.");
+});
+
+test("preservesDiscourse rejects contrast-to-cause inversions", () => {
+  assert.equal(
+    preservesDiscourse(
+      "Despite the heavy rain, the team continued the match.",
+      "Due to the heavy rain, the team continued the match.",
+    ),
+    false,
+  );
+  assert.equal(
+    preservesDiscourse(
+      "Despite the heavy rain, the team continued the match.",
+      "Although it rained heavily, the team continued the match.",
+    ),
+    true,
+  );
+  assert.equal(
+    preservesDiscourse(
+      "Despite the heavy rain, the team continued the match.",
+      "The team continued the match.",
+    ),
+    false,
+  );
+  assert.equal(
+    preservesDiscourse(
+      "The team left early because the storm arrived.",
+      "The team left early although the storm arrived.",
+    ),
+    false,
+  );
+  assert.equal(
+    preservesDiscourse("The team finished early.", "The group wrapped up ahead of schedule."),
+    true,
+  );
 });
 
 test("localSynonyms handles punctuation and casing", () => {

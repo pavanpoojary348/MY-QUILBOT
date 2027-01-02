@@ -9,6 +9,7 @@ import {
   joinClauses,
   joinUnits,
   pickCandidates,
+  preservesDiscourse,
   preservesFrozenWords,
   preservesNegation,
   preservesNumbers,
@@ -123,6 +124,7 @@ async function polishCandidate(gen, original, candidate, freezeWords) {
   if (hasGrammarSlip(original, polished)) return candidate;
   if (!preservesNegation(original, polished)) return candidate;
   if (!preservesNumbers(original, polished)) return candidate;
+  if (!preservesDiscourse(original, polished)) return candidate;
   return polished;
 }
 
@@ -154,11 +156,24 @@ async function paraphraseSingleUnit(
     if (sampledOut?.[0]?.generated_text) raw.push(sampledOut[0].generated_text);
   }
 
-  const simMap = semanticCheck && mode !== "fluency"
+  let simMap = semanticCheck && mode !== "fluency"
     ? await computeSimMap(cleanOriginal, raw, progressCb)
     : null;
 
-  const picked = pickCandidates(cleanOriginal, raw, mode, level, freezeWords, simMap);
+  let picked = pickCandidates(cleanOriginal, raw, mode, level, freezeWords, simMap);
+
+  // One smart fallback retry when every initial candidate matched original or failed guards.
+  if (!picked.confident && mode !== "fluency" && sampleRuns > 0) {
+    const retryRaw = [...raw];
+    for (const temp of [0.86, 0.96]) {
+      const retryOut = await gen(prompt, generationOptions(mode, level, true, temp));
+      if (retryOut?.[0]?.generated_text) retryRaw.push(retryOut[0].generated_text);
+    }
+    simMap = semanticCheck
+      ? await computeSimMap(cleanOriginal, retryRaw, progressCb)
+      : null;
+    picked = pickCandidates(cleanOriginal, retryRaw, mode, level, freezeWords, simMap);
+  }
 
   // If the user clicked Re-phrase sentence, prefer a fresh rewrite over the current one.
   if (avoid && picked.alternatives?.length > 1) {
@@ -224,7 +239,12 @@ async function paraphraseSentence(
         rewrittenClauses.push({ text: res.paraphrased, sep: c.sep });
       }
       const joined = cleanGeneratedText(joinClauses(rewrittenClauses));
-      if (joined && preservesNumbers(cleanOriginal, joined) && preservesNegation(cleanOriginal, joined)) {
+      if (
+        joined &&
+        preservesNumbers(cleanOriginal, joined) &&
+        preservesNegation(cleanOriginal, joined) &&
+        preservesDiscourse(cleanOriginal, joined)
+      ) {
         return {
           original: cleanOriginal,
           paraphrased: joined,
@@ -264,6 +284,34 @@ self.addEventListener("message", async (event) => {
     if (type === "load") {
       await getPipeline(modelId, postProgress);
       self.postMessage({ id, type: "loaded", modelId });
+      return;
+    }
+
+    if (type === "rank-synonyms") {
+      const { text, word, candidates = [] } = payload;
+      if (!text || !word || candidates.length <= 1) {
+        self.postMessage({ id, type: "result", data: { synonyms: candidates } });
+        return;
+      }
+      try {
+        const emb = await getEmbedder(postProgress);
+        const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(`\\b${escaped}\\b`, "i");
+        const substituted = candidates.map((syn) =>
+          re.test(text) ? text.replace(re, syn) : `${text} ${syn}`,
+        );
+        const out = await emb([text, ...substituted], { pooling: "mean", normalize: true });
+        const rows = out.tolist();
+        const origVec = rows[0];
+        const scored = candidates.map((syn, i) => ({
+          syn,
+          score: cosineSimilarity(origVec, rows[i + 1]),
+        }));
+        scored.sort((a, b) => b.score - a.score);
+        self.postMessage({ id, type: "result", data: { synonyms: scored.map((x) => x.syn) } });
+      } catch {
+        self.postMessage({ id, type: "result", data: { synonyms: candidates } });
+      }
       return;
     }
 

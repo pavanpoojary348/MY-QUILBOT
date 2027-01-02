@@ -1,7 +1,8 @@
-"""Build a compact offline English synonym dictionary JSON from local NLTK WordNet.
+"""Build a compact, frequency-ranked offline English synonym JSON from local NLTK WordNet.
 
 Produces frontend/public/synonyms.json containing high-frequency everyday English words
-with up to 6 clean single-word synonyms each (no external APIs, 100% private offline lookup).
+with up to 8 clean single-word synonyms each — weighted heavily by WordNet corpus lemma
+frequency so rare/archaic senses (like 'gibe' or 'gild') do not drown out everyday words.
 
 Usage:
   backend\\.venv\\Scripts\\python.exe experiments\\build_synonyms_json.py
@@ -27,38 +28,52 @@ SKIP_WORDS = {
 }
 
 
-def build_dictionary(max_words: int = 12000, max_syns: int = 6) -> dict[str, list[str]]:
+def build_dictionary(max_words: int = 12000, max_syns: int = 8) -> dict[str, list[str]]:
   from nltk.corpus import wordnet as wn
 
-  # Track (word -> total lemma frequency score, synset-scored synonym candidates).
-  word_freq: dict[str, int] = defaultdict(int)
-  syn_scores: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+  # Pass 1: global lemma frequency across all synsets (filters obscure/archaic words).
+  global_freq: dict[str, int] = defaultdict(int)
+  syn_groups: list[list[tuple[str, int]]] = []
 
   for synset in wn.all_synsets():
-    lemmas = synset.lemmas()
-    clean_lemmas = []
-    for lem in lemmas:
+    # Track total frequency of this specific sense; skip zero-count ultra-obscure senses.
+    clean_lemmas: list[tuple[str, int]] = []
+    seen_in_sense: set[str] = set()
+    for lem in synset.lemmas():
       name = lem.name().lower()
-      if "_" in name or not CLEAN_WORD_RE.match(name):
+      if "_" in name or not CLEAN_WORD_RE.match(name) or name in seen_in_sense:
         continue
-      clean_lemmas.append((name, lem.count()))
+      seen_in_sense.add(name)
+      cnt = lem.count()
+      clean_lemmas.append((name, cnt))
+      global_freq[name] += cnt
 
-    if len(clean_lemmas) < 2:
+    if len(clean_lemmas) >= 2:
+      syn_groups.append(clean_lemmas)
+
+  word_freq: dict[str, int] = defaultdict(int)
+  syn_scores: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+
+  for clean_lemmas in syn_groups:
+    sense_total = sum(cnt for _, cnt in clean_lemmas)
+    # Require at least one real corpus occurrence in the sense to reduce archaic noise.
+    if sense_total == 0:
       continue
 
     for word, cnt in clean_lemmas:
       if word in SKIP_WORDS:
         continue
       word_freq[word] += cnt + 1
-      # Prefer synonyms appearing in higher-frequency senses.
-      sense_weight = cnt + 1
       bucket = syn_scores[word]
       for other, other_cnt in clean_lemmas:
         if other == word or other in SKIP_WORDS:
           continue
-        bucket[other] += sense_weight + other_cnt
+        # Only include everyday synonyms with at least 1 corpus occurrence (or shared strong sense).
+        if other_cnt == 0 and global_freq[other] < 3:
+          continue
+        # Weight heavily by both shared-sense strength and the synonym's everyday frequency.
+        bucket[other] += (cnt + 1) * 0.6 + other_cnt * 2.5 + min(global_freq[other], 40) * 0.25
 
-  # Pick the top max_words most-common everyday words that have at least 1 synonym.
   ranked_words = sorted(
     (w for w, score in word_freq.items() if syn_scores[w] and score >= 2),
     key=lambda w: (-word_freq[w], w),
@@ -81,7 +96,7 @@ def main() -> None:
   OUT_PATH.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=True), encoding="utf-8")
   size_kb = OUT_PATH.stat().st_size / 1024
   print(f"Wrote {len(data):,} words to {OUT_PATH} ({size_kb:.1f} KB uncompressed)")
-  for sample in ("happy", "project", "finished", "schedule", "important", "team", "club", "match"):
+  for sample in ("happy", "project", "schedule", "important", "team", "club", "match", "finish", "continue"):
     print(f"  {sample}: {data.get(sample, [])}")
 
 

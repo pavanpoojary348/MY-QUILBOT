@@ -164,6 +164,25 @@ export function preservesNegation(original, candidate) {
   return origNeg === candNeg;
 }
 
+const CONTRAST_RE =
+  /\b(?:despite|in spite of|although|though|even though|however|nevertheless|nonetheless|whereas|yet)\b/i;
+const CAUSE_RE =
+  /\b(?:because|due to|owing to|therefore|thus|consequently|as a result)\b/i;
+
+// Prevent flipping contrast/concession into causation (e.g. "Despite rain" -> "due to rain").
+export function preservesDiscourse(original, candidate) {
+  const oContrast = CONTRAST_RE.test(original || "");
+  const cContrast = CONTRAST_RE.test(candidate || "");
+  const oCause = CAUSE_RE.test(original || "");
+  const cCause = CAUSE_RE.test(candidate || "");
+  // Reject if pure contrast became pure causation (or vice versa).
+  if (oContrast && !oCause && cCause && !cContrast) return false;
+  if (oCause && !oContrast && cContrast && !cCause) return false;
+  // Reject dropping a contrast marker entirely on a short/medium sentence.
+  if (oContrast && !cContrast && !cCause) return false;
+  return true;
+}
+
 // Keep all numbers/years from the source text (prevents dropping "2027", "2nd", etc.).
 export function preservesNumbers(original, candidate) {
   const origNums = new Set((original || "").match(/\d+(?:[.,]\d+)*/g) ?? []);
@@ -287,6 +306,7 @@ export function pickCandidates(original, rawCandidates, mode, level = 2, freezeW
     if (hasGrammarSlip(original, clean)) continue;
     if (mode !== "fluency" && !preservesNegation(original, clean)) continue;
     if (mode !== "fluency" && !preservesNumbers(original, clean)) continue;
+    if (mode !== "fluency" && !preservesDiscourse(original, clean)) continue;
     if (simMap && typeof simMap[clean] === "number") {
       const minSim = mode === "creative" || mode === "expand" ? 0.58 : 0.68;
       if (simMap[clean] < minSim) continue;

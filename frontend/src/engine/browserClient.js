@@ -285,7 +285,16 @@ export async function browserPost(path, body) {
     return extractiveSummarize(body.text, body.length, body.format);
   }
   if (path === "/synonyms") {
-    return { synonyms: await lookupOfflineSynonyms(body.word) };
+    const candidates = await lookupOfflineSynonyms(body.word);
+    if (body.semantic_check && candidates.length > 1 && body.text) {
+      const ranked = await callWorker("rank-synonyms", {
+        text: body.text,
+        word: body.word,
+        candidates,
+      });
+      return { synonyms: ranked?.synonyms ?? candidates };
+    }
+    return { synonyms: candidates };
   }
   if (path === "/paraphrase") {
     return callWorker("paraphrase", body);

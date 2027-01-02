@@ -424,7 +424,12 @@ export default function App() {
     const id = ++lookup.current;
     setPicker({ index, word, options: null });
     try {
-      const data = await post("/synonyms", { text: tokens.slice(start, end + 1).join(""), word, engine: ENGINE });
+      const data = await post("/synonyms", {
+        text: tokens.slice(start, end + 1).join(""),
+        word,
+        engine: ENGINE,
+        ...(USE_BROWSER ? { semantic_check: semanticCheck } : {}),
+      });
       if (id === lookup.current) setPicker({ index, word, options: data.synonyms });
     } catch (err) {
       if (id === lookup.current) setPicker({ index, word, options: [], error: err.message });
